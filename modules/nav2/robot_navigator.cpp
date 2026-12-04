@@ -242,6 +242,11 @@ void RobotNavigator::cancelTask() {
     RCLCPP_INFO(this->get_logger(), "Requested cancellation of navigation goals; awaiting Nav2 result.");
 }
 
+bool RobotNavigator::hasAcceptedGoal() const {
+    std::lock_guard<std::mutex> lock(active_goal_mutex_);
+    return static_cast<bool>(cancel_active_goal_);
+}
+
 bool RobotNavigator::isTaskComplete() {
     std::lock_guard<std::mutex> lock(task_mutex_);
     return task_completed_ ;

@@ -276,16 +276,25 @@ void exerciseNavigation(const std::string& directory) {
     pose->set_y(-0.75);
     pose->set_orientation_w(1.0);
     write(route);
-    const bool accepted_first = until([&] { return accepted == 1 && state("request-1", Navigation::IN_PROGRESS); });
+    const bool accepted_first = until([&] {
+        return accepted == 1 && navigator->hasAcceptedGoal() && state("request-1", Navigation::IN_PROGRESS);
+    });
     bool feedback = false, success = false, dedup = false;
     if (accepted_first) {
         const auto request_feedback = std::make_shared<Action::Feedback>();
         request_feedback->current_waypoint = 1;
+        // Do not flood the executor with feedback while the goal response is
+        // pending. Send at a bounded 10 Hz once accepted.
+        auto next_feedback = std::chrono::steady_clock::now();
         feedback = until([&] {
             const auto result = read();
             if (result.command_id() == "request-1" && result.response().has_follow_waypoints_feedback() &&
                 result.response().follow_waypoints_feedback().current_waypoint() == 1) return true;
-            goal->publish_feedback(request_feedback);
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= next_feedback) {
+                goal->publish_feedback(request_feedback);
+                next_feedback = now + 100ms;
+            }
             return false;
         });
         goal->succeed(std::make_shared<Action::Result>());
@@ -295,7 +304,9 @@ void exerciseNavigation(const std::string& directory) {
 
     route.set_command_id("request-2"); // same points, fresh explicit request
     write(route);
-    const bool accepted_second = until([&] { return accepted == 2 && state("request-2", Navigation::IN_PROGRESS); });
+    const bool accepted_second = until([&] {
+        return accepted == 2 && navigator->hasAcceptedGoal() && state("request-2", Navigation::IN_PROGRESS);
+    });
     Navigation::NavCommandRequest cancel;
     cancel.set_command_id("cancel-2");
     cancel.mutable_cancel_task();
@@ -308,13 +319,17 @@ void exerciseNavigation(const std::string& directory) {
 
     route.set_command_id("request-3");
     write(route);
-    const bool accepted_third = until([&] { return accepted == 3 && state("request-3", Navigation::IN_PROGRESS); });
+    const bool accepted_third = until([&] {
+        return accepted == 3 && navigator->hasAcceptedGoal() && state("request-3", Navigation::IN_PROGRESS);
+    });
     if (accepted_third) goal->abort(std::make_shared<Action::Result>());
     const bool aborted = accepted_third && until([&] { return state("request-3", Navigation::FAILURE); });
 
     route.set_command_id("request-4");
     write(route);
-    const bool accepted_fourth = until([&] { return accepted == 4 && state("request-4", Navigation::IN_PROGRESS); });
+    const bool accepted_fourth = until([&] {
+        return accepted == 4 && navigator->hasAcceptedGoal() && state("request-4", Navigation::IN_PROGRESS);
+    });
     agent.stopStream(); // the goal must not keep running after the authenticated link is gone
     link.join();
     const bool disconnect_cancel = accepted_fourth && until([&] { return goal->is_canceling(); });
@@ -325,7 +340,8 @@ void exerciseNavigation(const std::string& directory) {
     });
     server->Shutdown();
     require(connected && accepted_first && geometry_ok, "Waypoints did not reach fake Nav2 in the map frame");
-    require(feedback && success, "Matching Nav2 waypoint feedback and terminal success did not reach the operator");
+    require(feedback, "Matching Nav2 waypoint feedback did not reach the operator");
+    require(success, "Matching terminal Nav2 success did not reach the operator");
     require(dedup && accepted_second, "Repeated snapshots replayed a route or a fresh identical route was ignored");
     require(aborted, "A real aborted action did not return matching failure");
     require(canceled && cancel_requests == 2, "Cancellation did not wait for actual Nav2 result or was repeated");

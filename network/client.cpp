@@ -240,8 +240,6 @@ grpc::Status grpcClient::DataStreamExchange()
         [this](grpc::ClientReaderWriter<Sensors, Controls> &stream, grpc::ClientContext &context) {
             using Clock = std::chrono::steady_clock;
             std::unique_lock<std::mutex> owner(velocity_stream_mutex_, std::try_to_lock);
-            if (!owner.owns_lock())
-                return; // Only one data stream may replace the robot's controls.
             rc::api::v2::VelocityLease lease;
             std::string session;
             // A fresh transport must observe released deadman before arming.
@@ -272,6 +270,9 @@ grpc::Status grpcClient::DataStreamExchange()
                 if (!stream.Read(&incoming)) {
                     break;
                 }
+                // Diagnostic/fixture streams can exchange telemetry, but
+                // only the primary stream may update the control snapshot.
+                if (!owner.owns_lock()) continue;
                 {
                     std::lock_guard<std::mutex> lock(velocity_hooks_mutex_);
                     if (owner.owns_lock() && !stoppedStream.load() &&
@@ -345,7 +346,7 @@ grpc::Status grpcClient::DataStreamExchange()
             // EOF or network failure invalidates the operator snapshot even
             // when automatic reconnect is enabled. A new stream must deliver
             // fresh controls; never reuse commands from a dead connection.
-            {
+            if (owner.owns_lock()) {
                 std::lock_guard<std::mutex> lock(*muClient);
                 if (controls_) controls_->Clear();
             }

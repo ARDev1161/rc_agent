@@ -113,6 +113,9 @@ public:
      */
     bool isTaskComplete();
 
+    /** Whether Nav2 has accepted the most recently dispatched goal. */
+    bool hasAcceptedGoal() const;
+
     /**
      * @brief Retrieves the result code of the last navigation task.
      *
@@ -194,7 +197,7 @@ private:
     void resultCallback(const typename rclcpp_action::ClientGoalHandle<T>::WrappedResult &result, std::uint64_t generation);
 
     std::atomic<std::uint64_t> goal_generation_{0}; ///< Ignore late callbacks from superseded goals
-    std::mutex active_goal_mutex_;                          ///< Protect current goal cancellation
+    mutable std::mutex active_goal_mutex_;                          ///< Protect current goal cancellation
     std::uint64_t active_goal_generation_{0};
     bool cancel_requested_{false};                          ///< Cancellation before goal acceptance
     std::function<void()> cancel_active_goal_;              ///< Cancel only the accepted current goal
