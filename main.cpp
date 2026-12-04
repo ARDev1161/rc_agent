@@ -16,6 +16,8 @@
 #include <stdexcept>
 #include <cmath>
 #include <optional>
+#include <future>
+#include "modules/video/video_streaming_config.h"
 #include <array>
 
 #include "config/configprocessor.h"
@@ -522,15 +524,6 @@ private:
     return a.type() == b.type() && a.name() == b.name();
   }
 
-  static bool sameFormat(const video::VideoFormat &a, const video::VideoFormat &b)
-  {
-    return a.width() == b.width() &&
-           a.height() == b.height() &&
-           a.fps() == b.fps() &&
-           a.encoding() == b.encoding() &&
-           a.bitrate_kbps() == b.bitrate_kbps();
-  }
-
   std::vector<video::VideoSource> collectSources()
   {
     std::vector<video::VideoSource> sources;
@@ -555,7 +548,8 @@ private:
     try {
       for (const auto &entry : fs::directory_iterator("/dev")) {
         const auto filename = entry.path().filename().string();
-        if (filename.rfind("video", 0) == 0) {
+        if (filename.rfind("video", 0) == 0 && filename.size() > 5 &&
+            filename.find_first_not_of("0123456789", 5) == std::string::npos) {
           video::VideoSource src;
           src.set_type(video::V4L2_DEVICE);
           src.set_name(entry.path().string());
@@ -580,62 +574,20 @@ private:
     return empty;
   }
 
-  video::VideoFormat buildFormat(const video::VideoFormat &requested) const
-  {
-    video::VideoFormat out = requested;
-    if (out.width() == 0) {
-      out.set_width(default_width_);
-    }
-    if (out.height() == 0) {
-      out.set_height(default_height_);
-    }
-    if (out.fps() <= 0.0f) {
-      out.set_fps(static_cast<float>(default_fps_));
-    }
-    if (out.bitrate_kbps() == 0) {
-      out.set_bitrate_kbps(default_bitrate_kbps_);
-    }
-    return out;
-  }
-
   std::string buildPipeline(const video::VideoSource &source, const video::VideoFormat &format) const
   {
-    int fps = static_cast<int>(format.fps() > 0.0f ? format.fps() : default_fps_);
-    int width = format.width() > 0 ? static_cast<int>(format.width()) : default_width_;
-    int height = format.height() > 0 ? static_cast<int>(format.height()) : default_height_;
-    int bitrate = format.bitrate_kbps() > 0 ? static_cast<int>(format.bitrate_kbps()) : default_bitrate_kbps_;
     std::string host = stream_host_;
-    if (host.empty() || host == "127.0.0.1") {
-      if (network_) {
-        const auto last_ip = network_->getLastConnectedIP();
-        if (!last_ip.empty()) {
-          host = last_ip;
-        }
-      }
+    if ((host.empty() || host == "127.0.0.1") && network_) {
+      const auto last_ip = network_->getLastConnectedIP();
+      if (!last_ip.empty()) host = last_ip;
     }
-    if (host.empty()) {
+    if (host.empty() || host.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-") != std::string::npos) {
       host = "127.0.0.1";
     }
-
-    std::string src;
-    if (source.type() == video::V4L2_DEVICE) {
-      src = "v4l2src device=" + source.name();
-    } else {
-      src = "rosimagesrc ros-topic=" + source.name();
-    }
-
-    return src +
-           " ! videoconvert ! tee name=t" +
-           " t. ! queue ! videoconvert ! videoscale method=1" +
-           " ! video/x-raw,format=I420,width=" + std::to_string(width) +
-           ",height=" + std::to_string(height) +
-           ",framerate=" + std::to_string(fps) + "/1" +
-           " ! x264enc tune=zerolatency bitrate=" + std::to_string(bitrate) +
-           " speed-preset=ultrafast key-int-max=30" +
-           " ! rtph264pay pt=96 config-interval=1" +
-           " ! udpsink host=" + host + " port=" + std::to_string(stream_port_) +
-           " sync=false async=false" +
-           " t. ! queue ! videoconvert";
+    const auto src = source.type() == video::V4L2_DEVICE
+      ? "v4l2src device=" + source.name() : "rosimagesrc ros-topic=" + source.name();
+    return rc::video_stream::h264Pipeline(src, format, host, stream_port_);
   }
 
   void updateStatus(const std::vector<video::VideoSource> &sources,
@@ -658,121 +610,104 @@ private:
       out->set_type(src.type());
       out->set_name(src.name());
     }
-    status->mutable_active_source()->set_type(active.type());
-    status->mutable_active_source()->set_name(active.name());
-    status->mutable_format()->set_width(format.width());
-    status->mutable_format()->set_height(format.height());
-    status->mutable_format()->set_fps(format.fps());
-    status->mutable_format()->set_encoding(format.encoding());
-    status->mutable_format()->set_bitrate_kbps(format.bitrate_kbps());
+    if (active.name().empty()) {
+      status->clear_active_source();
+      status->clear_format();
+    } else {
+      *status->mutable_active_source() = active;
+      *status->mutable_format() = format;
+    }
+  }
+
+  void setRelaySource(const video::VideoSource &source)
+  {
+    if (relay_ && source.type() == video::ROS_IMAGE_TOPIC) {
+      // RGB relay stays at its local format. The encoded stream changes
+      // resolution/FPS/bitrate independently in the GStreamer sender.
+      relay_->updateTargetFormat(default_width_, default_height_, "rgb8");
+      relay_->updateSource(source.name());
+    }
   }
 
   void applyConfig(const std::vector<video::VideoSource> &sources,
                    std::shared_ptr<grpcClient> client)
   {
-    if (!controls_ || !sensors_) {
-      return;
-    }
+    if (!controls_ || !sensors_) return;
 
     video::VideoConfig requested;
-    bool has_request = false;
     {
-      if (client) {
-        std::unique_lock<std::mutex> lock(*client->getMutex());
-        if (controls_->has_video_config()) {
-          requested = controls_->video_config();
-          has_request = true;
-        }
-      } else if (controls_->has_video_config()) {
-        requested = controls_->video_config();
-        has_request = true;
-      }
+      std::unique_lock<std::mutex> lock;
+      if (client) lock = std::unique_lock<std::mutex>(*client->getMutex());
+      if (controls_->has_video_config()) requested = controls_->video_config();
     }
-
-    if (!has_request) {
-      video::VideoSource active = last_source_;
-      if (active.name().empty()) {
-        active = pickDefaultSource(sources);
-      }
-      auto format = buildFormat(video::VideoFormat());
-      if (relay_ && active.type() == video::ROS_IMAGE_TOPIC && !active.name().empty()) {
-        relay_->updateSource(active.name());
-        relay_->updateTargetFormat(
-          static_cast<int>(format.width()),
-          static_cast<int>(format.height()),
-          format.encoding());
-      }
-      updateStatus(sources, active, format, client);
-      return;
-    }
-
-    video::VideoSource desired = requested.requested_source();
-    if (desired.name().empty()) {
-      desired = pickDefaultSource(sources);
-    } else if (!relay_topic_.empty() && desired.name() == relay_topic_) {
-      desired = pickDefaultSource(sources);
-    }
-
-    video::VideoFormat format = buildFormat(requested.format());
-    video::VideoFormat effective_format = format;
-    if (desired.type() == video::ROS_IMAGE_TOPIC && relay_) {
-      effective_format.set_width(default_width_);
-      effective_format.set_height(default_height_);
-      effective_format.set_encoding("rgb8");
-    }
-    if (desired.name().empty()) {
-      if (relay_ && desired.type() == video::ROS_IMAGE_TOPIC && !desired.name().empty()) {
-        relay_->updateSource(desired.name());
-        relay_->updateTargetFormat(
-          static_cast<int>(effective_format.width()),
-          static_cast<int>(effective_format.height()),
-          effective_format.encoding());
-      }
-      updateStatus(sources, desired, effective_format, client);
-      return;
-    }
-
-    if (sameSource(desired, last_source_) && sameFormat(effective_format, last_format_)) {
+    // Accept camera selections from the local inventory, not text supplied
+    // for insertion into a GStreamer pipeline. Raw overrides are not used.
+    const bool local_request = requested.pipeline_override().empty();
+    auto desired = requested.requested_source();
+    if (desired.name().empty() || desired.name() == relay_topic_) desired = pickDefaultSource(sources);
+    const bool source_available = local_request && !desired.name().empty() &&
+        std::any_of(sources.begin(), sources.end(), [&](const auto &source) {
+          return sameSource(desired, source);
+        });
+    if (!gscam_params_ || !gscam_params_->service_is_ready()) {
+      // The launch file can use a fixed gst_pipeline fallback without
+      // a GSCam service. Keep feeding its relay, but do not claim a resize.
+      if (source_available) setRelaySource(desired);
+      pending_.reset();
+      last_source_.Clear();
+      last_format_.Clear();
+      last_pipeline_.clear();
       updateStatus(sources, last_source_, last_format_, client);
       return;
     }
-
-    if (desired.type() == video::ROS_IMAGE_TOPIC && relay_) {
-      relay_->updateSource(desired.name());
-      relay_->updateTargetFormat(
-        static_cast<int>(effective_format.width()),
-        static_cast<int>(effective_format.height()),
-        effective_format.encoding());
-      if (using_relay_pipeline_) {
-        last_source_ = desired;
-        last_format_ = effective_format;
+    if (pending_) {
+      if (pending_->result.wait_for(0s) == std::future_status::ready) {
+        try {
+          const auto result = pending_->result.get();
+          if (result.size() == 1 && result.front().successful) {
+            setRelaySource(pending_->source);
+            last_source_ = pending_->source;
+            last_format_ = pending_->format;
+            last_pipeline_ = pending_->pipeline;
+          } else {
+            RCLCPP_WARN(get_logger(), "GStreamer sender rejected stream configuration");
+          }
+        } catch (const std::exception &e) {
+          RCLCPP_WARN(get_logger(), "GStreamer sender configuration failed: %s", e.what());
+        }
+        pending_.reset();
+      } else if (std::chrono::steady_clock::now() < pending_->deadline) {
         updateStatus(sources, last_source_, last_format_, client);
         return;
+      } else {
+        RCLCPP_WARN(get_logger(), "Timed out waiting for GStreamer sender configuration");
+        pending_.reset();
       }
     }
+    updateStatus(sources, last_source_, last_format_, client);
 
-    if (!gscam_params_ || !gscam_params_->wait_for_service(500ms)) {
-      updateStatus(sources, desired, format, client);
+    if (!source_available) return;
+    const auto format = rc::video_stream::encoderFormat(
+        requested.format(), default_width_, default_height_, default_fps_, default_bitrate_kbps_);
+    const auto actual_source = desired.type() == video::ROS_IMAGE_TOPIC && relay_ ? relaySource() : desired;
+    const auto pipeline = buildPipeline(actual_source, format);
+    if (pipeline == last_pipeline_) {
+      if (!sameSource(desired, last_source_)) {
+        // Switching between ROS cameras uses the same sender pipeline.
+        setRelaySource(desired);
+        last_source_ = desired;
+        updateStatus(sources, last_source_, last_format_, client);
+      }
       return;
     }
-
-    std::string pipeline = requested.pipeline_override();
-    if (pipeline.empty()) {
-      if (desired.type() == video::ROS_IMAGE_TOPIC && relay_) {
-        pipeline = buildPipeline(relaySource(), format);
-        using_relay_pipeline_ = true;
-      } else {
-        pipeline = buildPipeline(desired, format);
-        using_relay_pipeline_ = false;
-      }
+    try {
+      if (last_pipeline_.empty()) setRelaySource(desired);
+      pending_ = PendingConfig{
+          desired, format, pipeline, std::chrono::steady_clock::now() + 5s,
+          gscam_params_->set_parameters({rclcpp::Parameter("gscam_config", pipeline)})};
+    } catch (const std::exception &e) {
+      RCLCPP_WARN(get_logger(), "Could not request GStreamer sender configuration: %s", e.what());
     }
-
-    gscam_params_->set_parameters(
-      {rclcpp::Parameter("gscam_config", pipeline)});
-
-    last_source_ = desired;
-    last_format_ = effective_format;
-    updateStatus(sources, last_source_, last_format_, client);
   }
 
   void onTimer()
@@ -802,7 +737,15 @@ private:
   std::string relay_topic_;
   video::VideoSource last_source_;
   video::VideoFormat last_format_;
-  bool using_relay_pipeline_{true};
+  std::string last_pipeline_;
+  struct PendingConfig {
+    video::VideoSource source;
+    video::VideoFormat format;
+    std::string pipeline;
+    std::chrono::steady_clock::time_point deadline;
+    std::shared_future<std::vector<rcl_interfaces::msg::SetParametersResult>> result;
+  };
+  std::optional<PendingConfig> pending_;
 
   video::VideoSource relaySource() const
   {

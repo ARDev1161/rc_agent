@@ -152,7 +152,8 @@ grpc::Status grpcClient::DataExchange()
             }
             reply.clear_velocity_command();
             reply.clear_request_velocity_lease();
-            reply.clear_navcontrol(); // Unary exchange cannot submit navigation.
+            reply.clear_navcontrol(); // Unary exchange cannot submit operator commands.
+            reply.clear_video_config();
             *controls_ = std::move(reply);
             return status;
         }
@@ -328,8 +329,10 @@ grpc::Status grpcClient::DataStreamExchange()
                 // The generic Controls snapshot must never be a second motion path.
                 incoming.clear_velocity_command();
                 incoming.clear_request_velocity_lease();
-                if (!authenticatedVelocityPeer(context) || !outgoing.has_robot_info())
+                if (!authenticatedVelocityPeer(context) || !outgoing.has_robot_info()) {
                     incoming.clear_navcontrol();
+                    incoming.clear_video_config();
+                }
                 {
                     std::lock_guard<std::mutex> lock(*muClient);
                     // A late reply must not revive controls after shutdown.

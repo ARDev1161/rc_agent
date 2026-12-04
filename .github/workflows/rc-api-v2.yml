@@ -214,3 +214,24 @@ jobs:
             peer/network/server.cpp network/client.cpp peer/tests/real_peer_smoke.cpp \
             $(pkg-config --cflags --libs grpc++ protobuf) -pthread -o generated/real_peer_smoke
           timeout 15s ./generated/real_peer_smoke
+
+  video-sender-caps:
+    name: GStreamer H264 sender caps over UDP loopback
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install codec and C++ protobuf tools
+        run: |
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y g++ pkg-config protobuf-compiler libprotobuf-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
+      - name: Compare two real H264 RTP receiver caps with a fixed synthetic source
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          protoc -I network/protobuf --cpp_out="$work" network/protobuf/video.proto
+          g++ -std=c++17 -I. -I"$work" tests/video_sender_pipeline.cpp "$work/video.pb.cc" \
+            $(pkg-config --cflags --libs protobuf) -o "$work/video-sender"
+          python3 tests/video_sender_caps_smoke.py "$(command -v gst-launch-1.0)" "$work/video-sender"
