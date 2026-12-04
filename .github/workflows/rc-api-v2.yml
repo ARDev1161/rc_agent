@@ -136,6 +136,15 @@ jobs:
       image: ros:humble-ros-base
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout the verified AmurCore peer
+        uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/AmurCore
+          ref: 2bf5cb6dcde8a167d62e260a0c87d5336f5c5030
+          path: operator-peer
+          persist-credentials: false
+      - name: Exclude operator checkout from colcon discovery
+        run: touch operator-peer/COLCON_IGNORE
       - name: Install ROS2/Nav2, C++ and system gRPC
         shell: bash
         run: |
@@ -144,7 +153,7 @@ jobs:
             ros-humble-rclcpp-action ros-humble-ament-cmake-gtest ros-humble-tf2-ros \
             ros-humble-sensor-msgs ros-humble-std-msgs ros-humble-lifecycle-msgs ros-humble-action-msgs \
             libboost-system-dev libconfig++-dev nlohmann-json3-dev \
-            libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
+            libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc openssl
       - name: Guard detached gRPC server bind-address lifetime
         shell: bash
         run: python3 -m unittest discover -s tests -p test_networkcontroller_lifetime.py -v
@@ -158,7 +167,8 @@ jobs:
           # ROS setup references optional unset shell variables; source before nounset.
           source /opt/ros/humble/setup.bash
           set -u
-          colcon build --base-paths . --packages-select rc_agent --cmake-args -DGRPC_FETCHCONTENT=OFF -DCMAKE_BUILD_TYPE=Debug --event-handlers console_direct+
+          for schema in network/protobuf/*.proto; do cmp "$schema" "operator-peer/$schema"; done
+          colcon build --base-paths . --packages-select rc_agent --cmake-args -DGRPC_FETCHCONTENT=OFF -DCMAKE_BUILD_TYPE=Debug "-DRC_API_V2_OPERATOR_SOURCE=$GITHUB_WORKSPACE/operator-peer" --event-handlers console_direct+
       - name: Test rc_agent with colcon
         shell: bash
         run: |
@@ -168,6 +178,7 @@ jobs:
           set -u
           colcon test --base-paths . --packages-select rc_agent --event-handlers console_direct+
           colcon test-result --verbose
+          ctest --test-dir build/rc_agent --output-on-failure --no-tests=error -R '^v2_peer_dds_smoke$'
 
 
   real-peer-grpc-loopback:

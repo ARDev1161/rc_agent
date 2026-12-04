@@ -132,6 +132,31 @@ if(BUILD_TESTING)
     target_link_libraries(velocity_watchdog_dds_test RobotProtos)
   endif()
 
+  set(RC_API_V2_OPERATOR_SOURCE "" CACHE PATH "Pinned AmurCore source for the optional integration smoke")
+  if(RC_API_V2_OPERATOR_SOURCE)
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rc_v2_peer")
+    configure_file("${RC_API_V2_OPERATOR_SOURCE}/network/server.h"
+      "${CMAKE_CURRENT_BINARY_DIR}/rc_v2_peer/amurcore_peer_server.h" COPYONLY)
+    add_executable(v2_peer_dds_smoke
+      tests/v2_peer_dds_smoke.cpp
+      modules/basecontrol/basecontrol.cpp
+      network/client.cpp
+      "${RC_API_V2_OPERATOR_SOURCE}/network/server.cpp"
+    )
+    add_dependencies(v2_peer_dds_smoke RobotProtos)
+    target_include_directories(v2_peer_dds_smoke PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${CMAKE_CURRENT_BINARY_DIR}/rc_v2_peer"
+      "${RC_API_V2_OPERATOR_SOURCE}/network")
+    ament_target_dependencies(v2_peer_dds_smoke rclcpp geometry_msgs nav_msgs)
+    target_link_libraries(v2_peer_dds_smoke RobotProtos)
+    add_test(NAME v2_peer_dds_smoke
+      COMMAND "${CMAKE_COMMAND}" -E env ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=89
+      bash "${RC_API_V2_OPERATOR_SOURCE}/tests/run_leased_peer_smoke.sh"
+      $<TARGET_FILE:v2_peer_dds_smoke>)
+    set_tests_properties(v2_peer_dds_smoke PROPERTIES TIMEOUT 30)
+  endif()
+
   ament_add_gtest(endpoint_binding_test
     test/unit_tests/endpoint_binding_test.cpp
     modules/basecontrol/basecontrol.cpp
