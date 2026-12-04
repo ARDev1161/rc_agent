@@ -55,6 +55,8 @@ set(CONFIG_PROCESSOR
 set(VIDEO_SOURCES
     modules/video/stream_pipeline_receiver.h
     modules/video/stream_pipeline_receiver.cpp
+    modules/video/video_control_node.h
+    modules/video/video_source_relay.h
 )
 
 set(BATTERY_SOURCES
@@ -97,6 +99,7 @@ add_executable(${PROJECT_NAME}
   ${CONFIG_PROCESSOR}
   ${MODULES}
 )
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(BUILD_TESTING)
   ament_add_gtest(nav2_endpoint_binding_test
@@ -178,6 +181,17 @@ if(BUILD_TESTING)
     target_include_directories(battery_freshness_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     ament_target_dependencies(battery_freshness_test rclcpp sensor_msgs)
     target_link_libraries(battery_freshness_test RobotProtos)
+  endif()
+
+  ament_add_gtest(video_control_service_test
+    test/unit_tests/video_control_service_test.cpp
+    TIMEOUT 35
+    ENV ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=90
+  )
+  if(TARGET video_control_service_test)
+    target_include_directories(video_control_service_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    ament_target_dependencies(video_control_service_test rclcpp sensor_msgs)
+    target_link_libraries(video_control_service_test NetworkController)
   endif()
 
   ament_add_gtest(video_pipeline_snapshot_test
