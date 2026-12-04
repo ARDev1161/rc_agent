@@ -185,7 +185,10 @@ void exercise(const std::string& directory, Case scenario, const std::string& na
 void exerciseNavigation(const std::string& directory) {
     using Action = nav2_msgs::action::FollowWaypoints;
     using Goal = rclcpp_action::ServerGoalHandle<Action>;
+    using PosesAction = nav2_msgs::action::NavigateThroughPoses;
+    using PosesGoal = rclcpp_action::ServerGoalHandle<PosesAction>;
     const std::string endpoint = "/rc_v2_ci/navigation/follow_waypoints";
+    const std::string poses_endpoint = "/rc_v2_ci/navigation/navigate_through_poses";
 
     grpc::SslServerCredentialsOptions tls;
     tls.pem_root_certs = pem(directory, "ca.pem");
@@ -212,7 +215,9 @@ void exerciseNavigation(const std::string& directory) {
     grpcClient agent(channel, agent_commands, agent_sensors, std::make_shared<map_service::GetMapResponse>(), false);
 
     rclcpp::NodeOptions options;
-    options.parameter_overrides({rclcpp::Parameter("nav2.follow_waypoints_action", endpoint)});
+    options.parameter_overrides({
+        rclcpp::Parameter("nav2.follow_waypoints_action", endpoint),
+        rclcpp::Parameter("nav2.navigate_through_poses_action", poses_endpoint)});
     auto navigator = std::make_shared<RobotNavigator>("rc_v2_navigation", agent_commands, agent_sensors,
                                                      *agent.getMutex(), options);
     auto fake_node = std::make_shared<rclcpp::Node>("rc_v2_fake_waypoints");
@@ -235,7 +240,22 @@ void exerciseNavigation(const std::string& directory) {
             ++accepted;
             goal = handle;
         });
+    std::shared_ptr<PosesGoal> poses_goal;
+    bool poses_geometry_ok = false;
+    auto poses_action = rclcpp_action::create_server<PosesAction>(
+        fake_node, poses_endpoint,
+        [&](const rclcpp_action::GoalUUID &, std::shared_ptr<const PosesAction::Goal> msg) {
+            poses_geometry_ok = msg->poses.size() == 2 &&
+                msg->poses[0].header.frame_id == "map" && msg->poses[0].pose.position.x == 2.5 &&
+                msg->poses[0].pose.orientation.w == 1.0 &&
+                msg->poses[1].header.frame_id == "map" && msg->poses[1].pose.position.y == 0.625 &&
+                msg->poses[1].pose.orientation.w == 1.0;
+            return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+        },
+        [](const std::shared_ptr<PosesGoal>) { return rclcpp_action::CancelResponse::ACCEPT; },
+        [&](const std::shared_ptr<PosesGoal> handle) { poses_goal = handle; });
     auto probe = rclcpp_action::create_client<Action>(navigator, endpoint);
+    auto poses_probe = rclcpp_action::create_client<PosesAction>(navigator, poses_endpoint);
     rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(navigator);
     executor.add_node(fake_node);
@@ -247,7 +267,9 @@ void exerciseNavigation(const std::string& directory) {
         }
         return predicate();
     };
-    require(until([&] { return probe->action_server_is_ready(); }, 3s), "Fake action server not discovered");
+    require(until([&] {
+        return probe->action_server_is_ready() && poses_probe->action_server_is_ready();
+    }, 3s), "Fake navigation action servers not discovered");
     const auto write = [&](Navigation::NavCommandRequest req) {
         std::lock_guard<std::mutex> lock(svc.getMutex());
         *operator_commands->mutable_navcontrol() = std::move(req);
@@ -325,6 +347,44 @@ void exerciseNavigation(const std::string& directory) {
     if (accepted_third) goal->abort(std::make_shared<Action::Result>());
     const bool aborted = accepted_third && until([&] { return state("request-3", Navigation::FAILURE); });
 
+    Navigation::NavCommandRequest through_poses;
+    through_poses.set_command_id("poses-1");
+    through_poses.set_request_feedback(true);
+    auto *via = through_poses.mutable_go_through_poses()->add_poses();
+    via->set_x(2.5);
+    via->set_orientation_w(1.0);
+    via = through_poses.mutable_go_through_poses()->add_poses();
+    via->set_y(0.625);
+    via->set_orientation_w(1.0);
+    write(through_poses);
+    const bool poses_accepted = until([&] {
+        return poses_goal && navigator->hasAcceptedGoal() && state("poses-1", Navigation::IN_PROGRESS);
+    });
+    bool poses_feedback = false, poses_succeeded = false;
+    if (poses_accepted) {
+        const auto update = std::make_shared<PosesAction::Feedback>();
+        update->current_pose.header.frame_id = "map";
+        update->current_pose.pose.position.x = 1.875;
+        update->current_pose.pose.position.y = 0.125;
+        auto next_feedback = std::chrono::steady_clock::now();
+        poses_feedback = until([&] {
+            const auto result = read();
+            const auto &response = result.response();
+            if (result.command_id() == "poses-1" && response.has_go_through_poses_feedback()) {
+                const auto &current_pose = response.go_through_poses_feedback().current_pose();
+                if (current_pose.x() == 1.875 && current_pose.y() == 0.125) return true;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= next_feedback) {
+                poses_goal->publish_feedback(update);
+                next_feedback = now + 100ms;
+            }
+            return false;
+        });
+        poses_goal->succeed(std::make_shared<PosesAction::Result>());
+        poses_succeeded = until([&] { return state("poses-1", Navigation::SUCCESS); });
+    }
+
     route.set_command_id("request-4");
     write(route);
     const bool accepted_fourth = until([&] {
@@ -346,6 +406,11 @@ void exerciseNavigation(const std::string& directory) {
     require(aborted, "A real aborted action did not return matching failure");
     require(canceled && cancel_requests == 2, "Cancellation did not wait for actual Nav2 result or was repeated");
     require(disconnect_cancel && cleared, "Disconnect did not cancel active goal and clear its snapshots");
+    require(poses_accepted && poses_geometry_ok,
+            "NavigateThroughPoses did not receive both ordered map poses");
+    require(poses_feedback && poses_succeeded,
+            "NavigateThroughPoses did not return matching pose feedback and real success");
+    std::cout << "mTLS to isolated fake NavigateThroughPoses: ordered map poses, pose feedback and result PASS\n";
     std::cout << "mTLS to isolated fake Nav2: map waypoints, feedback, success, failure, dedup, cancel and disconnect PASS\n";
 }
 } // namespace
