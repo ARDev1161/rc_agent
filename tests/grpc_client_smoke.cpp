@@ -41,9 +41,12 @@ public:
         grpc::ServerReaderWriter<map_service::GetMapRequest,
                                  map_service::GetMapResponse> *stream) override {
         map_service::GetMapResponse incoming;
-        if (!stream->Read(&incoming)) {
-            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "Missing map snapshot");
-        }
+        map_service::GetMapRequest reply;
+        do {
+            if (!stream->Read(&incoming)) return grpc::Status(grpc::StatusCode::CANCELLED, "Client stopped");
+            // An empty heartbeat is not a telemetry snapshot.
+            if (!incoming.has_map() && !stream->Write(reply)) return grpc::Status::OK;
+        } while (!incoming.has_map());
         // A sequence number alone is not a usable map snapshot.
         // Catch regressions where the initial empty map consumes the revision.
         if (!incoming.has_map() || incoming.map().width() == 0 ||
@@ -54,7 +57,6 @@ public:
         }
         last_map_seq.store(incoming.map_seq());
         ++map_snapshots;
-        map_service::GetMapRequest reply;
         if (!stream->Write(reply)) {
             return grpc::Status::OK;
         }
@@ -82,11 +84,13 @@ public:
         grpc::ServerReaderWriter<map_service::PoseRequest,
                                  map_service::PoseState> *stream) override {
         map_service::PoseState incoming;
-        if (!stream->Read(&incoming)) {
-            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "Missing pose snapshot");
-        }
-        ++pose_snapshots;
         map_service::PoseRequest reply;
+        do {
+            if (!stream->Read(&incoming)) return grpc::Status(grpc::StatusCode::CANCELLED, "Client stopped");
+            // An empty heartbeat is not a telemetry snapshot.
+            if (!incoming.has_pose() && !stream->Write(reply)) return grpc::Status::OK;
+        } while (!incoming.has_pose());
+        ++pose_snapshots;
         if (!stream->Write(reply)) return grpc::Status::OK;
         if (close_next_pose.exchange(false)) return grpc::Status::OK;
         while (!ctx->IsCancelled()) {
@@ -100,19 +104,25 @@ public:
         grpc::ServerReaderWriter<map_service::ZoneRequest,
                                  map_service::ZoneState> *stream) override {
         map_service::ZoneState incoming;
-        if (!stream->Read(&incoming)) {
-            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "Missing zone snapshot");
-        }
+        map_service::ZoneRequest reply;
+        do {
+            if (!stream->Read(&incoming)) return grpc::Status(grpc::StatusCode::CANCELLED, "Client stopped");
+            // An empty heartbeat is not a telemetry snapshot.
+            if (!incoming.has_zone_map() && !stream->Write(reply)) return grpc::Status::OK;
+        } while (!incoming.has_zone_map());
         last_zone_count.store(incoming.zone_map().zones_size());
         last_zone_id.store(incoming.zone_map().zones_size() > 0
                                ? incoming.zone_map().zones(0).id() : 0);
         ++zone_snapshots;
-        map_service::ZoneRequest reply;
         if (!stream->Write(reply)) return grpc::Status::OK;
         if (close_next_zone.exchange(false)) return grpc::Status::OK;
         if (accept_zone_updates.load()) {
             // Exercise changes on the SAME live RPC, not only fresh snapshots.
             while (stream->Read(&incoming)) {
+                if (!incoming.has_zone_map()) {
+                    if (!stream->Write(reply)) break;
+                    continue;
+                }
                 last_zone_count.store(incoming.zone_map().zones_size());
                 last_zone_id.store(incoming.zone_map().zones_size() > 0
                                        ? incoming.zone_map().zones(0).id() : 0);

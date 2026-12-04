@@ -372,6 +372,9 @@ grpc::Status grpcClient::MapStream()
             map_service::GetMapRequest request;
             std::uint64_t last_seq = 0;
             bool has_seq = false;
+            using Clock = std::chrono::steady_clock;
+            constexpr auto heartbeat_interval = std::chrono::milliseconds(500);
+            auto next_heartbeat = Clock::now();
             const int idle_sleep_ms = 10;
 
             while (!stoppedStream)
@@ -399,10 +402,14 @@ grpc::Status grpcClient::MapStream()
                         changed = true;
                     }
                 }
-                if (!changed) {
+                const auto now = Clock::now();
+                if (!changed && now < next_heartbeat) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(idle_sleep_ms));
                     continue;
                 }
+                // Idle streams must also notice a server-side session reset.
+                // Empty messages acknowledge liveness without changing the map.
+                next_heartbeat = now + heartbeat_interval;
                 if (!stream.Write(outgoing) || !stream.Read(&request)) {
                     break;  // Return to retry policy instead of spinning.
                 }
@@ -435,6 +442,9 @@ grpc::Status grpcClient::PoseStream()
             map_service::PoseState state;
             map_service::Pose last_pose;
             bool has_pose = false;
+            using Clock = std::chrono::steady_clock;
+            constexpr auto heartbeat_interval = std::chrono::milliseconds(500);
+            auto next_heartbeat = Clock::now();
             const int idle_sleep_ms = 10;
 
             while (!stoppedStream)
@@ -453,10 +463,13 @@ grpc::Status grpcClient::PoseStream()
                         }
                     }
                 }
-                if (!changed) {
+                const auto now = Clock::now();
+                if (!changed && now < next_heartbeat) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(idle_sleep_ms));
                     continue;
                 }
+                if (!changed) state.Clear();
+                next_heartbeat = now + heartbeat_interval;
                 if (!stream.Write(state) || !stream.Read(&request)) {
                     break;
                 }
@@ -489,6 +502,9 @@ grpc::Status grpcClient::ZoneStream()
             map_service::ZoneState state;
             std::uint64_t last_seq = 0;
             bool has_seq = false;
+            using Clock = std::chrono::steady_clock;
+            constexpr auto heartbeat_interval = std::chrono::milliseconds(500);
+            auto next_heartbeat = Clock::now();
             const int idle_sleep_ms = 10;
 
             while (!stoppedStream)
@@ -507,10 +523,13 @@ grpc::Status grpcClient::ZoneStream()
                         changed = true;
                     }
                 }
-                if (!changed) {
+                const auto now = Clock::now();
+                if (!changed && now < next_heartbeat) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(idle_sleep_ms));
                     continue;
                 }
+                if (!changed) state.Clear();
+                next_heartbeat = now + heartbeat_interval;
                 if (!stream.Write(state) || !stream.Read(&request)) {
                     break;
                 }
