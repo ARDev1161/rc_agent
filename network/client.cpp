@@ -152,6 +152,7 @@ grpc::Status grpcClient::DataExchange()
             }
             reply.clear_velocity_command();
             reply.clear_request_velocity_lease();
+            reply.clear_navcontrol(); // Unary exchange cannot submit navigation.
             *controls_ = std::move(reply);
             return status;
         }
@@ -239,6 +240,8 @@ grpc::Status grpcClient::DataStreamExchange()
         [this](grpc::ClientReaderWriter<Sensors, Controls> &stream, grpc::ClientContext &context) {
             using Clock = std::chrono::steady_clock;
             std::unique_lock<std::mutex> owner(velocity_stream_mutex_, std::try_to_lock);
+            if (!owner.owns_lock())
+                return; // Only one data stream may replace the robot's controls.
             rc::api::v2::VelocityLease lease;
             std::string session;
             // A fresh transport must observe released deadman before arming.
@@ -324,6 +327,8 @@ grpc::Status grpcClient::DataStreamExchange()
                 // The generic Controls snapshot must never be a second motion path.
                 incoming.clear_velocity_command();
                 incoming.clear_request_velocity_lease();
+                if (!authenticatedVelocityPeer(context) || !outgoing.has_robot_info())
+                    incoming.clear_navcontrol();
                 {
                     std::lock_guard<std::mutex> lock(*muClient);
                     // A late reply must not revive controls after shutdown.

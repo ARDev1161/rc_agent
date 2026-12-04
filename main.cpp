@@ -979,8 +979,7 @@ int main(int argc, char **argv)
   });
   auto navigatorNode = std::make_shared<RobotNavigator>(
     "basic_navigator_node",
-    std::shared_ptr<NavCommandRequest>(controlsPtr->mutable_navcontrol(), [](NavCommandRequest*){}),
-    std::shared_ptr<NavCommandResponse>(sensorsPtr->mutable_navcontrolstatus(), [](NavCommandResponse*){}),
+    controlsPtr, sensorsPtr,
     *network->getClientInstance()->getMutex(), nav_options
   );
 

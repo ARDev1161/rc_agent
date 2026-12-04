@@ -59,6 +59,8 @@ message NavCommandRequest {
     GetResult get_result = 8;
   }
   bool request_feedback = 9;
+  // One operator action; immutable across snapshots of the same request.
+  string command_id = 10;
 }
 
 // Response section
@@ -98,5 +100,7 @@ message Response {
 message NavCommandResponse {
   CommandStatus status = 1;
   optional Response response = 2;
+  // Identifies the request whose feedback or outcome is reported.
+  string command_id = 3;
 
 }

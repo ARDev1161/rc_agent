@@ -1,6 +1,7 @@
 #include "robot_navigator_handler.h"
 #include "robot_navigator.h"
 #include <stdexcept>
+#include <algorithm>
 
 
 RobotNavigator::RobotNavigator(const std::string &node_name,
@@ -49,8 +50,85 @@ RobotNavigator::RobotNavigator(const std::string &node_name,
         100ms, std::bind(&RobotNavigator::checkNavCommand, this));
 }
 
+RobotNavigator::RobotNavigator(const std::string &node_name,
+                               std::shared_ptr<Robot::Controls> controls,
+                               std::shared_ptr<Robot::Sensors> sensors,
+                               std::mutex &grpc_mutex,
+                               const rclcpp::NodeOptions &options)
+  : RobotNavigator(node_name, std::shared_ptr<NavCommandRequest>{},
+                   std::shared_ptr<NavCommandResponse>{}, grpc_mutex, options)
+{
+    if (!controls || !sensors) throw std::invalid_argument("Navigation snapshots must not be null");
+    controls_ = std::move(controls);
+    sensors_ = std::move(sensors);
+}
+
+void RobotNavigator::checkOwnedNavCommand()
+{
+    // The current request belongs to the latest Controls snapshot. Never
+    // cache pointers to protobuf children across gRPC snapshot replacement.
+    const auto &request = controls_->navcontrol();
+    if (request.command_case() == NavCommandRequest::COMMAND_NOT_SET ||
+        (request.command_id().empty() || request.command_id().size() > 64)) {
+        // EOF invalidates the Controls snapshot. Request cancellation once
+        // for this active goal; do not manufacture a terminal Nav2 result.
+        if (owned_goal_started_ && !isTaskComplete()) cancelTask();
+        sensors_->clear_navcontrolstatus();
+        return;
+    }
+    const auto reply = [this, &request](CommandStatus status) {
+        auto *response = sensors_->mutable_navcontrolstatus();
+        response->Clear();
+        response->set_command_id(request.command_id());
+        response->set_status(status);
+    };
+    if (request.command_id() != last_command_.command_id()) {
+        if (std::find(recent_command_ids_.begin(), recent_command_ids_.end(),
+                      request.command_id()) != recent_command_ids_.end()) {
+            reply(FAILURE);
+            return;
+        }
+        recent_command_ids_.push_back(request.command_id());
+        if (recent_command_ids_.size() > 64) recent_command_ids_.pop_front();
+
+        // An in-flight route is never implicitly superseded. Cancel keeps
+        // the real result (including the race with terminal success).
+        const bool cancel = request.command_case() == NavCommandRequest::kCancelTask;
+        if ((owned_goal_started_ && !isTaskComplete() && !cancel) ||
+            (cancel && !owned_goal_started_)) {
+            reply(FAILURE);
+            return;
+        }
+        last_command_.CopyFrom(request);
+        processNavCommand(last_command_, *this);
+        switch (request.command_case()) {
+            case NavCommandRequest::kGoToPose:
+            case NavCommandRequest::kGoThroughPoses:
+            case NavCommandRequest::kFollowWaypoints:
+            case NavCommandRequest::kSpin:
+                owned_goal_started_ = true;
+                break;
+            case NavCommandRequest::kSetInitialPose:
+                owned_goal_started_ = false;
+                break;
+            default:
+                break;
+        }
+    }
+    if (last_command_.command_case() == NavCommandRequest::kSetInitialPose) {
+        // This acknowledges publication, not successful localization.
+        reply(SUCCESS);
+        return;
+    }
+    *sensors_->mutable_navcontrolstatus() = createNavCommandResponse(*this, last_command_);
+}
+
 void RobotNavigator::checkNavCommand() {
     std::lock_guard<std::mutex> lock(grpc_mutex_);
+    if (controls_) {
+        checkOwnedNavCommand();
+        return;
+    }
 
     if (!nav_cmd_req_ || !nav_cmd_req_->IsInitialized()) {
         RCLCPP_ERROR(this->get_logger(), "nav_cmd_req_ is null or uninitialized!");
@@ -208,6 +286,10 @@ void RobotNavigator::sendGoal(
         cancel_requested_ = false;
         cancel_active_goal_ = {};
     }
+    {
+        std::lock_guard<std::mutex> lock(feedback_data_mutex_);
+        current_task_type_.clear();
+    }
     // A new goal must never expose the previous goal's terminal result while
     // Nav2 has not yet accepted or completed this request.
     {
@@ -315,6 +397,7 @@ void RobotNavigator::feedbackCallback(
         
         // Update feedback data with mutex protection
         std::lock_guard<std::mutex> lock(feedback_data_mutex_);
+        if (generation != goal_generation_.load()) return;
         if constexpr (std::is_same_v<T, nav2_msgs::action::NavigateToPose>) {
             current_task_type_ = "GoToPose";
             current_pose_ = feedback->current_pose.pose;

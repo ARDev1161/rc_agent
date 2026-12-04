@@ -1,6 +1,8 @@
 // Dry-run integration: real gRPC peers and real ROS publishers on isolated topics.
-// No robot driver, Nav2 action server, or joystick device is started.
+// Only a synthetic Nav2 action server is used; no driver or joystick is started.
 #include "modules/basecontrol/basecontrol.h"
+#include "modules/nav2/robot_navigator.h"
+#include <rclcpp_action/create_server.hpp>
 #include "network/client.h"
 #include "amurcore_peer_server.h"
 
@@ -180,6 +182,156 @@ void exercise(const std::string& directory, Case scenario, const std::string& na
             commands.front().angular.z == -0.09, "SI axes at the DDS output do not match the profile");
     require(scenario != Case::Expiry || stop_while_reply_held, "TTL stop was not emitted during network stall");
 }
+void exerciseNavigation(const std::string& directory) {
+    using Action = nav2_msgs::action::FollowWaypoints;
+    using Goal = rclcpp_action::ServerGoalHandle<Action>;
+    const std::string endpoint = "/rc_v2_ci/navigation/follow_waypoints";
+
+    grpc::SslServerCredentialsOptions tls;
+    tls.pem_root_certs = pem(directory, "ca.pem");
+    tls.pem_key_cert_pairs.push_back({pem(directory, "operator.key"), pem(directory, "operator.pem")});
+    tls.client_certificate_request = GRPC_SSL_REQUEST_AND_REQUIRE_CLIENT_CERTIFICATE_AND_VERIFY;
+    grpc::SslCredentialsOptions agent_tls{tls.pem_root_certs, pem(directory, "robot.key"), pem(directory, "robot.pem")};
+    auto operator_commands = std::make_shared<Robot::Controls>();
+    auto operator_sensors = std::make_shared<Robot::Sensors>();
+    auto agent_commands = std::make_shared<Robot::Controls>();
+    auto agent_sensors = std::make_shared<Robot::Sensors>();
+    agent_sensors->mutable_robot_info()->set_robot_id("robot-001");
+    agent_sensors->mutable_robot_info()->set_api_major(2);
+    agent_sensors->mutable_robot_info()->set_api_minor(1);
+    grpcServer svc;
+    svc.setProtosPointers(operator_commands, operator_sensors, std::make_shared<map_service::GetMapResponse>());
+    int port = 0;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort("127.0.0.1:0", grpc::SslServerCredentials(tls), &port);
+    builder.RegisterService(&svc);
+    auto server = builder.BuildAndStart();
+    require(server && port > 0, "Cannot start navigation mTLS server");
+    auto channel = grpc::CreateChannel("localhost:" + std::to_string(port), grpc::SslCredentials(agent_tls));
+    require(channel->WaitForConnected(std::chrono::system_clock::now() + 3s), "Navigation mTLS handshake failed");
+    grpcClient agent(channel, agent_commands, agent_sensors, std::make_shared<map_service::GetMapResponse>(), false);
+
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({rclcpp::Parameter("nav2.follow_waypoints_action", endpoint)});
+    auto navigator = std::make_shared<RobotNavigator>("rc_v2_navigation", agent_commands, agent_sensors,
+                                                     *agent.getMutex(), options);
+    auto fake_node = std::make_shared<rclcpp::Node>("rc_v2_fake_waypoints");
+    std::shared_ptr<Goal> goal;
+    unsigned accepted = 0, cancel_requests = 0;
+    bool geometry_ok = true;
+    auto action = rclcpp_action::create_server<Action>(
+        fake_node, endpoint,
+        [&](const rclcpp_action::GoalUUID &, std::shared_ptr<const Action::Goal> msg) {
+            geometry_ok = geometry_ok && msg->poses.size() == 2 &&
+                msg->poses[0].header.frame_id == "map" && msg->poses[0].pose.position.x == 1.25 &&
+                msg->poses[1].header.frame_id == "map" && msg->poses[1].pose.position.y == -0.75;
+            return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+        },
+        [&](const std::shared_ptr<Goal>) {
+            ++cancel_requests;
+            return rclcpp_action::CancelResponse::ACCEPT;
+        },
+        [&](const std::shared_ptr<Goal> handle) {
+            ++accepted;
+            goal = handle;
+        });
+    auto probe = rclcpp_action::create_client<Action>(navigator, endpoint);
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(navigator);
+    executor.add_node(fake_node);
+    const auto until = [&](auto predicate, std::chrono::milliseconds limit = 2s) {
+        const auto end = std::chrono::steady_clock::now() + limit;
+        while (!predicate() && std::chrono::steady_clock::now() < end) {
+            executor.spin_some();
+            std::this_thread::sleep_for(5ms);
+        }
+        return predicate();
+    };
+    require(until([&] { return probe->action_server_is_ready(); }, 3s), "Fake action server not discovered");
+    const auto write = [&](Navigation::NavCommandRequest req) {
+        std::lock_guard<std::mutex> lock(svc.getMutex());
+        *operator_commands->mutable_navcontrol() = std::move(req);
+    };
+    const auto read = [&] {
+        std::lock_guard<std::mutex> lock(svc.getMutex());
+        return operator_sensors->navcontrolstatus();
+    };
+    const auto state = [&](const std::string &id, Navigation::CommandStatus status) {
+        const auto result = read();
+        return result.command_id() == id && result.status() == status;
+    };
+    std::thread link([&] { agent.DataStreamExchange(); });
+    const bool connected = until([&] {
+        std::lock_guard<std::mutex> lock(svc.getMutex());
+        return operator_sensors->has_robot_info();
+    });
+
+    Navigation::NavCommandRequest route;
+    route.set_command_id("request-1");
+    route.set_request_feedback(true);
+    auto *pose = route.mutable_follow_waypoints()->add_waypoints();
+    pose->set_x(1.25);
+    pose->set_orientation_w(1.0);
+    pose = route.mutable_follow_waypoints()->add_waypoints();
+    pose->set_y(-0.75);
+    pose->set_orientation_w(1.0);
+    write(route);
+    const bool accepted_first = until([&] { return accepted == 1 && state("request-1", Navigation::IN_PROGRESS); });
+    bool feedback = false, success = false, dedup = false;
+    if (accepted_first) {
+        const auto request_feedback = std::make_shared<Action::Feedback>();
+        request_feedback->current_waypoint = 1;
+        feedback = until([&] {
+            const auto result = read();
+            if (result.command_id() == "request-1" && result.response().has_follow_waypoints_feedback() &&
+                result.response().follow_waypoints_feedback().current_waypoint() == 1) return true;
+            goal->publish_feedback(request_feedback);
+            return false;
+        });
+        goal->succeed(std::make_shared<Action::Result>());
+        success = until([&] { return state("request-1", Navigation::SUCCESS); });
+        dedup = !until([&] { return accepted > 1; }, 450ms);
+    }
+
+    route.set_command_id("request-2"); // same points, fresh explicit request
+    write(route);
+    const bool accepted_second = until([&] { return accepted == 2 && state("request-2", Navigation::IN_PROGRESS); });
+    Navigation::NavCommandRequest cancel;
+    cancel.set_command_id("cancel-2");
+    cancel.mutable_cancel_task();
+    write(cancel);
+    const bool pending_cancel = accepted_second && until([&] {
+        return goal->is_canceling() && state("cancel-2", Navigation::IN_PROGRESS);
+    });
+    if (pending_cancel) goal->canceled(std::make_shared<Action::Result>());
+    const bool canceled = pending_cancel && until([&] { return state("cancel-2", Navigation::CANCELED); });
+
+    route.set_command_id("request-3");
+    write(route);
+    const bool accepted_third = until([&] { return accepted == 3 && state("request-3", Navigation::IN_PROGRESS); });
+    if (accepted_third) goal->abort(std::make_shared<Action::Result>());
+    const bool aborted = accepted_third && until([&] { return state("request-3", Navigation::FAILURE); });
+
+    route.set_command_id("request-4");
+    write(route);
+    const bool accepted_fourth = until([&] { return accepted == 4 && state("request-4", Navigation::IN_PROGRESS); });
+    agent.stopStream(); // the goal must not keep running after the authenticated link is gone
+    link.join();
+    const bool disconnect_cancel = accepted_fourth && until([&] { return goal->is_canceling(); });
+    if (disconnect_cancel) goal->canceled(std::make_shared<Action::Result>());
+    const bool cleared = until([&] {
+        std::lock_guard<std::mutex> lock(svc.getMutex());
+        return !operator_commands->has_navcontrol() && !operator_sensors->has_navcontrolstatus();
+    });
+    server->Shutdown();
+    require(connected && accepted_first && geometry_ok, "Waypoints did not reach fake Nav2 in the map frame");
+    require(feedback && success, "Matching Nav2 waypoint feedback and terminal success did not reach the operator");
+    require(dedup && accepted_second, "Repeated snapshots replayed a route or a fresh identical route was ignored");
+    require(aborted, "A real aborted action did not return matching failure");
+    require(canceled && cancel_requests == 2, "Cancellation did not wait for actual Nav2 result or was repeated");
+    require(disconnect_cancel && cleared, "Disconnect did not cancel active goal and clear its snapshots");
+    std::cout << "mTLS to isolated fake Nav2: map waypoints, feedback, success, failure, dedup, cancel and disconnect PASS\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -192,6 +344,7 @@ int main(int argc, char** argv) {
         exercise(argv[1], Case::Expiry, "omni_expiry");
         exercise(argv[1], Case::Disconnect, "diff_disconnect");
         exercise(argv[1], Case::NoBase, "no_base");
+        exerciseNavigation(argv[1]);
         rclcpp::shutdown();
         std::cout << "mTLS to isolated ROS DDS: release, TTL, disconnect, no base PASS\n";
     } catch (const std::exception& e) {

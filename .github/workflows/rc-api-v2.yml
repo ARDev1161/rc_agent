@@ -140,7 +140,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ARDev1161/AmurCore
-          ref: 2bf5cb6dcde8a167d62e260a0c87d5336f5c5030
+          ref: 6f16b6458116bb88a3893de336f09cb6b7734f23
           path: operator-peer
           persist-credentials: false
       - name: Exclude operator checkout from colcon discovery

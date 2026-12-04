@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <chrono>
 #include <functional>
+#include <deque>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -18,7 +19,7 @@
 #include <nav2_msgs/action/spin.hpp>
 #include <lifecycle_msgs/srv/get_state.hpp>
 #include <google/protobuf/util/message_differencer.h>
-#include "navigation.pb.h"
+#include "robot.pb.h"
 
 using namespace Navigation;
 using namespace std::placeholders;
@@ -49,6 +50,13 @@ public:
                             std::shared_ptr<NavCommandResponse> nav_cmd_resp,
                             std::mutex &grpc_mutex,
                             const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
+
+    /** Bind the navigation mailbox to the owning gRPC snapshots. */
+    RobotNavigator(const std::string &node_name,
+                   std::shared_ptr<Robot::Controls> controls,
+                   std::shared_ptr<Robot::Sensors> sensors,
+                   std::mutex &grpc_mutex,
+                   const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
 
     /**
      * @brief Destructor for RobotNavigator.
@@ -207,6 +215,11 @@ private:
     double spin_feedback_;                                  ///< Feedback value for spin action
 
     // Protobuf messages for navigation commands
+    std::shared_ptr<Robot::Controls> controls_;
+    std::shared_ptr<Robot::Sensors> sensors_;
+    void checkOwnedNavCommand();
+    std::deque<std::string> recent_command_ids_;
+    bool owned_goal_started_ = false;
     std::shared_ptr<NavCommandRequest> nav_cmd_req_;
     std::shared_ptr<NavCommandResponse> nav_cmd_resp_;
 
