@@ -86,7 +86,16 @@ int NetworkController::runClient(std::string &server_address, bool tryConnectIfF
 
     setConnectionState(ConnectionState::Connecting);
     clientPtr = std::make_shared<grpcClient>(
-        grpc::CreateChannel(server_address, channel_credentials_),
+        [&] {
+            // gRPC's default reconnect backoff grows to 120 s, so after the operator app was
+            // restarted the robot could stay "not connected" for a minute or more. Cap it so a
+            // restarted AmurCore is picked up within ~2 s. Retry pacing only; no auth change.
+            grpc::ChannelArguments args;
+            args.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 500);
+            args.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 500);
+            args.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 2000);
+            return grpc::CreateCustomChannel(server_address, channel_credentials_, args);
+        }(),
         controls_,
         sensors_,
         map_,

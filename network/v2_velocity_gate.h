@@ -26,6 +26,18 @@ public:
         active_ = true;
         return true;
     }
+    // Sliding renewal of the *current* lease while the operator keeps the deadman held and
+    // valid commands keep flowing. Same session/lease identity only; never revives a revoked,
+    // expired or stop-pending lease, and the 60 s cap per extension still applies.
+    bool renew(const std::string& session, const std::string& lease, Clock::time_point now,
+               std::chrono::milliseconds duration) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!active_ || pending_stop_ || session.empty() || session != session_ || lease != lease_ ||
+            now < lease_started_ || now >= lease_deadline_ ||
+            duration.count() <= 0 || duration > std::chrono::seconds(60)) return false;
+        lease_deadline_ = std::max(lease_deadline_, now + duration);
+        return true;
+    }
     void revoke() {
         std::lock_guard<std::mutex> lock(mutex_);
         revokeLocked();

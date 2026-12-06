@@ -60,6 +60,7 @@ class grpcClient
     std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> grant_velocity_;
     std::function<bool(const rc::api::v2::VelocityCommand&)> apply_velocity_;
     std::function<void()> revoke_velocity_;
+    std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> renew_velocity_;
 
  public:
     void setVelocityCallbacks(
@@ -71,6 +72,15 @@ class grpcClient
         grant_velocity_ = std::move(grant);
         apply_velocity_ = std::move(apply);
         revoke_velocity_ = std::move(revoke);
+    }
+
+    /// Optional: lets a continuously held deadman extend the current lease (see client.cpp).
+    /// Without it a lease expires after its fixed duration and needs a release + new press.
+    void setVelocityLeaseRenewal(
+        std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> renew)
+    {
+        std::lock_guard<std::mutex> lock(velocity_hooks_mutex_);
+        renew_velocity_ = std::move(renew);
     }
 
     /**

@@ -37,6 +37,8 @@ public:
     // Internal callbacks for the authenticated transport only. Not ROS endpoints.
     bool grantVelocityLease(const std::string &session, const std::string &lease,
                             std::chrono::milliseconds duration);
+    bool renewVelocityLease(const std::string &session, const std::string &lease,
+                            std::chrono::milliseconds duration);
     bool applyVelocityCommand(const rc::api::v2::VelocityCommand &command);
     void revokeVelocityLease();
 
