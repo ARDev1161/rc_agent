@@ -116,4 +116,19 @@ int main() {
         concurrent.acknowledgeStopPublished();
     check(!concurrent.stopPending(tick + 102ms), "concurrent stop did not drain");
 
+    // Sliding renewal: same identity only, extends the lease, never revives a dead one.
+    VelocityGate r;
+    const auto t0 = VelocityGate::Clock::time_point{} + 100s;
+    check(!r.renew("s", "l", t0, 1000ms), "renewed without lease");
+    check(r.grant("s", "l", t0, 1000ms), "grant failed");
+    check(!r.renew("s", "other", t0 + 500ms, 1000ms), "renewed foreign lease");
+    check(!r.renew("s", "l", t0 + 500ms, 61s), "renewal above cap accepted");
+    check(r.renew("s", "l", t0 + 900ms, 1000ms), "renewal rejected");
+    auto rc = command(1);
+    check(r.admit(rc, "s", "l", true, t0 + 1500ms), "renewed lease not honoured");
+    check(!r.renew("s", "l", t0 + 1900ms + 1ms, 1000ms), "renewed after expiry");
+    check(!r.admit(command(2), "s", "l", true, t0 + 1950ms), "expired lease admitted");
+    check(r.stopPending(t0 + 1950ms), "expired lease did not latch stop");
+    check(!r.renew("s", "l", t0 + 1950ms, 1000ms), "renewed while stop pending");
+
 }

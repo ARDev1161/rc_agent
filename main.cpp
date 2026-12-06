@@ -356,6 +356,11 @@ int main(int argc, char **argv)
       [weak_base]() {
         if (auto base = weak_base.lock()) base->revokeVelocityLease();
       });
+    network->getClientInstance()->setVelocityLeaseRenewal(
+      [weak_base](const std::string &session, const std::string &lease, std::chrono::milliseconds duration) {
+        auto base = weak_base.lock();
+        return base && base->renewVelocityLease(session, lease, duration);
+      });
   }
   // Read the same trusted Nav2 profile used by the libconfig GTests.
   // These are gateway-local bindings, not remote-selected action names.

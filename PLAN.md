@@ -1701,3 +1701,27 @@ New headless integration tests complement the earlier protobuf-only and full-bui
 - Confirmed agent bddd956 PR run 47286173551 (6/6; all nine Humble tests), including successful deferred/rejected/accepted sender parameter test and H264 RTP loopback. AmurCore f4af4cb PR run 47278742745 is now complete (3/3, Qt CTest 4/4).
 - Extended the existing isolated mTLS-to-DDS fixture to exercise the independent NavigateThroughPoses action: ordered map-frame poses, request-correlated current-pose feedback and terminal success. The earlier FollowWaypoints abort, cancel, deduplication and disconnect checks remain.
 - Eleven source-level regressions passed locally; actual Humble execution of the new action fixture is pending exact CI. No change to runtime motion policy, schemas, production endpoints, or hardware. Remaining: simulator GUI, physical joystick/base, live TF/GSCam/camera/VPN and no unsupported old UI claims.
+
+## Handoff — 2026-12-06, live GSCam stream froze under simulation time
+- Live Gazebo + GSCam + AmurCore run (uncommitted working tree on `feat/rc-api-v2`): the operator picture froze on one frame. Decoded RTP captured on the wire showed the first and last frames identical while the robot turned, at ~190 encoded fps for a 20 fps request; the relay input and GSCam appsink branch were changing.
+- Cause: `rosimagesrc` computes buffer PTS from `header.stamp` against the clock of its own internal node, created in a separate ROS context without `use_sim_time`, i.e. always system time. Relayed Gazebo frames carry sim-time stamps, so PTS were meaningless and `videorate` repeated the last frame indefinitely (also the main CPU cost of sender and operator decode).
+- Fix: `VideoSourceRelay` stamps `/rc_agent/video_source` with `RCL_SYSTEM_TIME` (the topic only feeds the sender). Verified live: decoded RTP follows the robot rotation, ~28 fps, RTP ~250 packets/s instead of ~3000, sim RTF 0.51 -> 0.74 (0.81 with a 640x400@15 Hz simulated camera in beerbot_description). Real-camera behaviour unchanged in principle (stamps were already system time). CI and Humble tests for this change NOT RUN.
+- Owner-approved follow-up (same day): `DataStreamExchange` is paced to 50 Hz (`network/client.cpp`, `exchange_period` 20 ms, `sleep_until` before the send, first exchange immediate). Rationale: operator command TTL <= 250 ms (`TeleopIntent::max_age`) and the 50 ms local watchdog; the round-trip TTL deduction (`now - sent`) is unchanged. Measured live: ~1450 -> ~50 exchanges/s per direction, agent ~115% -> ~63% CPU, AmurCore ~85% -> ~31%, sim RTF 0.81 -> 0.95; decoded RTP still follows the robot. Joystick/deadman on hardware NOT RUN.
+- Tests after both changes (local Humble container, colcon/ctest): rc_agent ctest #1-8 passed (7 gtest suites, 63 cases incl. `velocity_watchdog_dds_test`, video control/snapshot; `test_all` unit tests). Vendored re2 ctests (#9-30, from the gRPC FetchContent build) were not run to completion (exhaustive* exceed 15 min). `v2_peer_dds_smoke` (needs `RC_API_V2_OPERATOR_SOURCE`) and `tests/grpc_client_smoke.cpp` NOT RUN locally; physical joystick/deadman NOT RUN.
+
+## Handoff — 2026-12-06, joystick stopped every ~30 s; slow reconnect after operator restart
+- Symptom 1: manual driving stopped after 20–40 s and resumed only after releasing and re-pressing the
+  deadman. Cause: `DataStreamExchange` grants a fixed 30 s velocity lease; on expiry it revokes and a new
+  grant requires an observed release (`request_held`).
+- Fix: sliding renewal of the *same* lease. `VelocityGate::renew(session, lease, now, duration)` extends
+  `lease_deadline_` only for the active, matching, unexpired, non-stop-pending lease (60 s cap kept);
+  `BaseControlNode::renewVelocityLease`; optional `grpcClient::setVelocityLeaseRenewal` hook wired in
+  `main.cpp`. The client renews only right after an admitted command while the request is held and less
+  than 10 s remain. Release, rejected/mismatched command, stale TTL, stream loss and the 50 ms watchdog
+  still revoke immediately. Without the hook the old fixed-lease behaviour remains.
+- Symptom 2: after AmurCore restart the robot stayed "not connected" ~1 min (gRPC default reconnect
+  backoff up to 120 s). Fix: `CreateCustomChannel` with initial/min backoff 500 ms, max 2000 ms.
+- Tests: `tests/v2_velocity_gate_smoke.cpp` extended with renewal cases — PASS (built standalone in the
+  container; no CMake target exists for it). `colcon build --packages-select rc_agent` OK; rc_agent
+  reconnected to AmurCore over mTLS in ~4 s. Not run: >30 s continuous joystick drive (needs operator),
+  `v2_peer_dds_smoke`. Pre-existing: rc_agent still aborts on Ctrl-C shutdown (bad_alloc / -6).

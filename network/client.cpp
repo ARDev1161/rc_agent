@@ -253,8 +253,25 @@ grpc::Status grpcClient::DataStreamExchange()
                 lease.Clear();
                 received_command = false;
             };
+            // Pace the lock-step exchange: unpaced it ran ~1450 round trips/s per direction
+            // on localhost TLS (~1 CPU core in each peer). 50 Hz refreshes velocity commands
+            // far inside the operator TTL (<= 250 ms) and the 50 ms local watchdog; the wait
+            // happens before the send, so the round-trip TTL deduction (now - sent) is
+            // unaffected and the first exchange of a stream is immediate.
+            constexpr auto exchange_period = std::chrono::milliseconds(20);
+            // Lease length, and how close to its end a continuously held deadman renews it.
+            // Before this, driving stopped every 30 s until the operator released and pressed
+            // the deadman again. Renewal keeps the same session/lease identity and happens only
+            // right after an admitted command; release, a rejected command, stale TTL, stream
+            // loss and the local watchdog still revoke immediately.
+            constexpr auto lease_duration = std::chrono::milliseconds(30000);
+            constexpr auto lease_renew_margin = std::chrono::milliseconds(10000);
+            auto next_exchange = Clock::now();
             while (!stoppedStream)
             {
+                std::this_thread::sleep_until(next_exchange);
+                next_exchange = std::max(next_exchange + exchange_period, Clock::now());
+                if (stoppedStream) break;
                 Sensors outgoing;
                 {
                     // ROS callbacks must not wait on potentially stalled network I/O.
@@ -293,7 +310,7 @@ grpc::Status grpcClient::DataStreamExchange()
                                 // Fail closed if the local identity source fails.
                                 token.clear();
                             }
-                            constexpr auto duration = std::chrono::milliseconds(30000);
+                            constexpr auto duration = lease_duration;
                             if (!token.empty() && grant_velocity_(session, token, duration)) {
                                 lease.set_robot_id(outgoing.robot_info().robot_id());
                                 lease.set_session_id(session);
@@ -317,7 +334,12 @@ grpc::Status grpcClient::DataStreamExchange()
                             } else {
                                 cmd.mutable_velocity()->set_valid_for_ms(ttl - elapsed);
                                 if (!apply_velocity_(cmd)) revoke();
-                                else received_command = true;
+                                else {
+                                    received_command = true;
+                                    if (renew_velocity_ && request && lease_deadline - now < lease_renew_margin &&
+                                        renew_velocity_(lease.session_id(), lease.lease_id(), lease_duration))
+                                        lease_deadline = now + lease_duration;
+                                }
                             }
                         } else if (received_command) {
                             revoke();
