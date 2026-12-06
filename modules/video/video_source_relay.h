@@ -37,7 +37,14 @@ public:
       source_topic_,
       rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::Image::SharedPtr msg) {
-        publisher_->publish(normalizeImage(*msg));
+        auto out = normalizeImage(*msg);
+        // rosimagesrc derives buffer PTS from header.stamp against the clock of its own
+        // internal node, which always runs on system time (separate ROS context, no
+        // use_sim_time). A sim-time stamp (Gazebo, use_sim_time:=true) makes the PTS
+        // garbage, and the sender's videorate then repeats one frame forever. This topic
+        // only feeds the video sender, so stamp it with system time.
+        out.header.stamp = system_clock_.now();
+        publisher_->publish(out);
       });
     RCLCPP_INFO(get_logger(), "Relaying video source %s -> %s",
                 source_topic_.c_str(), output_topic_.c_str());
@@ -277,6 +284,7 @@ private:
   std::string source_topic_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr subscription_;
+  rclcpp::Clock system_clock_{RCL_SYSTEM_TIME};  ///< Stamps relayed frames for rosimagesrc.
   std::mutex format_mutex_;
   int target_width_{0};
   int target_height_{0};
