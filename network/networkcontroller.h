@@ -114,9 +114,19 @@ public:
      *
      * @param bcastPort Broadcast port number.
      * @param arpingPort ARP service port number.
+     * @param unicastHosts Operators announced to directly (VPN, other subnets).
      * @return int Return code from starting the ARP service.
      */
-    int startArpingService(int bcastPort, int arpingPort);
+    int startArpingService(int bcastPort, int arpingPort,
+                           std::vector<std::string> unicastHosts = {});
+
+    /**
+     * @brief Keeps announcing the robot after it connected (slower, replies ignored),
+     * so a restarted operator lists it again.
+     *
+     * @param period Announcement period while connected.
+     */
+    void keepAnnouncing(std::chrono::milliseconds period);
 
     /**
      * @brief Stops the ARP ping service.

@@ -13,14 +13,25 @@ NetworkController::NetworkController(std::shared_ptr<Controls> controlsPtr,
 {
 }
 
-int NetworkController::startArpingService(int bcastPort, int arpingPort)
+int NetworkController::startArpingService(int bcastPort, int arpingPort,
+                                          std::vector<std::string> unicastHosts)
 {
     setConnectionState(ConnectionState::Discovering);
     if(!arpService)
         arpService = std::make_shared<Arper>(*this, bcastPort, arpingPort);
+    for (const auto &host : unicastHosts)
+        std::cout << "Announcing also to " << host << std::endl;
+    arpService->setUnicastHosts(std::move(unicastHosts));
     std::cout << "Arping service started" << std::endl;
 
-    return arpService->startArpingService(connected);
+    return arpService->startArpingService();
+}
+
+void NetworkController::keepAnnouncing(std::chrono::milliseconds period)
+{
+    if (!arpService) return;
+    arpService->setKeepalive(true, period);
+    std::cout << "Announcing every " << period.count() << " ms while connected" << std::endl;
 }
 
 namespace {
@@ -36,6 +47,7 @@ const std::unordered_map<NetworkController::ConnectionState, const char*> kConne
 
 void NetworkController::stopArpingService()
 {
+    if (!arpService) return;
     arpService->stopArpingService();
     std::cout << "Arping service stopped" << std::endl;
 }

@@ -1,5 +1,9 @@
 #include "arper.h"
 
+#include <algorithm>
+#include <iostream>
+#include <ifaddrs.h>
+
 Arper::Arper(IControlMachineObserver &observer, int bcastPort, int arpingPort):
     observer_(observer),
     bcastPort(bcastPort),
@@ -72,6 +76,66 @@ int Arper::setSockParams(int arping_port, int bcast_port)
     return 0;
 }
 
+void Arper::setUnicastHosts(std::vector<std::string> hosts)
+{
+    std::lock_guard<std::mutex> lock(hostsMutex_);
+    unicastHosts_ = std::move(hosts);
+}
+
+void Arper::setKeepalive(bool keepalive, std::chrono::milliseconds period)
+{
+    if (period.count() > 0)
+        keepalivePeriod_ = period;
+    keepalive_ = keepalive;
+}
+
+std::vector<sockaddr_in> Arper::announceTargets()
+{
+    std::vector<sockaddr_in> targets;
+    const auto add = [&](in_addr_t addr) {
+        const bool seen = std::any_of(targets.begin(), targets.end(), [&](const sockaddr_in &t) {
+            return t.sin_addr.s_addr == addr;
+        });
+        if (seen) return;
+        sockaddr_in target = bcast_addr;
+        target.sin_addr.s_addr = addr;
+        targets.push_back(target);
+    };
+
+    // 255.255.255.255 only leaves through the default-route interface; send to
+    // the directed broadcast address of every IPv4 interface that is up.
+    struct ifaddrs *ifs = nullptr;
+    if (getifaddrs(&ifs) == 0) {
+        for (struct ifaddrs *it = ifs; it; it = it->ifa_next) {
+            if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET) continue;
+            if (!(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) continue;
+            if (!(it->ifa_flags & IFF_BROADCAST) || !it->ifa_broadaddr) continue;
+            add(reinterpret_cast<sockaddr_in *>(it->ifa_broadaddr)->sin_addr.s_addr);
+        }
+        freeifaddrs(ifs);
+    }
+    if (targets.empty())
+        add(htonl(INADDR_BROADCAST));
+
+    // Operators behind a VPN or in another subnet never see a broadcast.
+    std::vector<std::string> hosts;
+    {
+        std::lock_guard<std::mutex> lock(hostsMutex_);
+        hosts = unicastHosts_;
+    }
+    for (const auto &host : hosts) {
+        struct addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *res = nullptr;
+        if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) continue;
+        for (struct addrinfo *r = res; r; r = r->ai_next)
+            add(reinterpret_cast<sockaddr_in *>(r->ai_addr)->sin_addr.s_addr);
+        freeaddrinfo(res);
+    }
+    return targets;
+}
+
 int Arper::sendBroadcastMsg(std::string &broadcastMsg)
 {
     if (broadcastMsg.empty()) {
@@ -79,17 +143,20 @@ int Arper::sendBroadcastMsg(std::string &broadcastMsg)
         return -1;
     }
 
-    if (sendto(bcast_sockfd, broadcastMsg.c_str(), broadcastMsg.length(), 0, (struct sockaddr *)&bcast_addr, sizeof bcast_addr) == -1) {
-        perror("Failed to send ARP broadcast message");
-        return -2;
+    int sent = 0;
+    for (const auto &target : announceTargets()) {
+        if (sendto(bcast_sockfd, broadcastMsg.c_str(), broadcastMsg.length(), 0,
+                   reinterpret_cast<const sockaddr *>(&target), sizeof target) == -1)
+            continue; // e.g. unreachable unicast host; other targets still get it
+        ++sent;
     }
-
-    return 0;
+    return sent;
 }
 
-int Arper::startArpingService(bool &connected)
+int Arper::startArpingService()
 {
-    started = true;
+    if (started)
+        return 0;
 
     if (arpingPort <= 0 || arpingPort > 65535) {
         std::cerr << "Invalid arpingPort: " << arpingPort << std::endl;
@@ -106,21 +173,21 @@ int Arper::startArpingService(bool &connected)
     if(setSockParams(arpingPort, bcastPort) != 0)
         return -2;
 
+    started = true;
 
-    // Thread to send ARP broadcast messages in a loop
-    std::thread BCastSender([&]()
+    // Announce every second while discovering, every keepalivePeriod_ once connected.
+    std::thread BCastSender([this]()
     {
-        // Send ARP message every second if not connected
-        while(!connected && started){
+        while (started) {
             sendBroadcastMsg(arpMessage);
-            std::this_thread::sleep_for(1000ms);
+            std::this_thread::sleep_for(keepalive_ ? keepalivePeriod_ : discoveryPeriod_);
         }
     });
     BCastSender.detach();
 
 
     // Thread to receive responses from the server
-    std::thread AnswerReciever([&]()
+    std::thread AnswerReciever([this]()
     {
         // Wait for ARP messages while service is active
         while (started) {
@@ -130,19 +197,29 @@ int Arper::startArpingService(bool &connected)
             struct sockaddr_in control_addr;
             socklen_t control_addr_len = sizeof(control_addr);
 
-            ssize_t recvlen = recvfrom(recv_sockfd, buffer, sizeof(buffer), 0, (struct sockaddr *)&control_addr, &control_addr_len);
+            ssize_t recvlen = recvfrom(recv_sockfd, buffer, sizeof(buffer) - 1, 0, (struct sockaddr *)&control_addr, &control_addr_len);
             if (recvlen < 0) {
-                perror("Failed to receive message");
+                if (started) perror("Failed to receive message");
                 continue;
             }
+            // Already connected: the operator answers every keepalive announcement.
+            if (keepalive_)
+                continue;
 
-            // Process message if it have preambula - "AMUR:"
-            std::string message(buffer);
+            // Process the operator reply "OK:<grpc port>"
+            std::string message(buffer, static_cast<size_t>(recvlen));
             std::string separator = ":";
             size_t pos = message.find(separator);
-            if("OK" == message.substr(0, pos)){
+            if(pos != std::string::npos && "OK" == message.substr(0, pos)){
                 message.erase(0, pos + separator.length());
-                int curGRPCPort = stoi(message.substr(0, message.find(separator)));
+                int curGRPCPort = 0;
+                try {
+                    curGRPCPort = std::stoi(message.substr(0, message.find(separator)));
+                } catch (const std::exception &) {
+                    continue;
+                }
+                if (curGRPCPort <= 0 || curGRPCPort > 65535)
+                    continue;
 
                 ControlMachine control(control_addr, curGRPCPort);
                 control.setLastSeen(std::chrono::system_clock::now());
@@ -165,8 +242,9 @@ void Arper::stopArpingService()
         bcast_sockfd = -1;
     }
 
-    // Close receive socket
+    // Close receive socket; shutdown() wakes the receiver blocked in recvfrom()
     if (recv_sockfd != -1) {
+        shutdown(recv_sockfd, SHUT_RDWR);
         close(recv_sockfd);
         recv_sockfd = -1;
     }

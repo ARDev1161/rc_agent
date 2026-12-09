@@ -1,8 +1,11 @@
 #ifndef ARPER_H
 #define ARPER_H
 
+#include <atomic>
 #include <thread>
 #include <chrono>
+#include <mutex>
+#include <string>
 #include <vector>
 #include <cstring>
 
@@ -11,6 +14,7 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 
 #include "../system/systeminfo.h"
 
@@ -120,13 +124,30 @@ public:
  * @brief Arping service for discovering control machines.
  *
  * The Arper class provides functionality to start and stop an Arping service.
- * It sends broadcast messages to inform control computers about the robot and listens
+ * It sends announcements to inform control computers about the robot and listens
  * for responses to update the list of control machine addresses.
+ *
+ * Announcements go to the broadcast address of every IPv4 interface that is up
+ * (255.255.255.255 only leaves through the default-route interface) and to the
+ * configured unicast hosts, which reach operators behind a VPN or in another
+ * subnet. In keepalive mode (robot already connected) announcements continue at
+ * a slower rate, so a restarted operator lists the robot again, and replies are
+ * ignored.
  */
 class Arper
 {
     /// Flag indicating whether the ARP service has been started
-    bool started = false;
+    std::atomic<bool> started{false};
+    /// Robot is connected: slow announcements, replies ignored
+    std::atomic<bool> keepalive_{false};
+    /// Announcement period while discovering
+    std::chrono::milliseconds discoveryPeriod_{1000};
+    /// Announcement period in keepalive mode
+    std::chrono::milliseconds keepalivePeriod_{3000};
+    /// Unicast announcement targets (host names or IPv4 addresses)
+    std::vector<std::string> unicastHosts_;
+    /// Guards unicastHosts_
+    std::mutex hostsMutex_;
     /// Socket file descriptor for broadcasting
     int bcast_sockfd = -1;
     /// Socket file descriptor for receiving responses
@@ -147,10 +168,10 @@ class Arper
     IControlMachineObserver &observer_;
 
     /**
-     * @brief Sends a broadcast ARP message.
+     * @brief Sends the announcement to every target of announceTargets().
      *
-     * @param broadcastMsg The message to broadcast.
-     * @return int 0 on success, negative value on error.
+     * @param broadcastMsg The message to send.
+     * @return int Number of targets the message was sent to, negative value on error.
      */
     int sendBroadcastMsg(std::string &broadcastMsg);
 
@@ -197,10 +218,32 @@ public:
      * Begins broadcasting ARP messages to inform control computers about the robot.
      * The service runs in separate threads for sending and receiving messages.
      *
-     * @param connected Reference to a boolean flag indicating connection status.
      * @return int 0 on success, negative error code on failure.
      */
-    int startArpingService(bool &connected);
+    int startArpingService();
+
+    /**
+     * @brief Sets unicast announcement targets (host names or IPv4 addresses).
+     *
+     * Hosts are resolved on every announcement, so a target that comes up later
+     * (e.g. after a VPN connects) is reached without a restart.
+     */
+    void setUnicastHosts(std::vector<std::string> hosts);
+
+    /**
+     * @brief Switches between discovery and keepalive announcements.
+     *
+     * @param keepalive true once the robot is connected to an operator.
+     * @param period Announcement period in keepalive mode.
+     */
+    void setKeepalive(bool keepalive, std::chrono::milliseconds period = std::chrono::milliseconds(3000));
+
+    /**
+     * @brief Current announcement destinations: per-interface broadcast
+     * addresses (255.255.255.255 if none) plus the resolved unicast hosts,
+     * all on the broadcast port, without duplicates.
+     */
+    std::vector<sockaddr_in> announceTargets();
 
     /**
      * @brief Stops the ARP ping service.

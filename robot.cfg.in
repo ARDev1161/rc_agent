@@ -30,8 +30,16 @@ Amur:
 
     Network:
     {
-        // TLS requires an explicit operator address matching the server certificate SAN.
+        // Operator gRPC endpoint "host:port". Plaintext: optional (empty = take
+        // the operator from the first discovery reply). TLS: required and must
+        // match the server certificate SAN (no discovery with TLS).
         // address = "operator.example:7777";
+        // Plaintext only: the robot announces itself ("AMUR:..." to UDP 11111)
+        // on the broadcast address of every interface and, additionally, to
+        // these hosts (operators behind a VPN or in another subnet). It keeps
+        // announcing every network.announce_period_ms after connecting, so a
+        // restarted operator lists the robot again.
+        // discovery_hosts = ("10.54.230.210", "operator.example");
         // tls: { ca_file = "/path/ca.pem"; certificate_file = "/path/robot.pem"; private_key_file = "/path/robot.key"; };
     };
 

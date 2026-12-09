@@ -1725,3 +1725,10 @@ New headless integration tests complement the earlier protobuf-only and full-bui
   container; no CMake target exists for it). `colcon build --packages-select rc_agent` OK; rc_agent
   reconnected to AmurCore over mTLS in ~4 s. Not run: >30 s continuous joystick drive (needs operator),
   `v2_peer_dds_smoke`. Pre-existing: rc_agent still aborts on Ctrl-C shutdown (bad_alloc / -6).
+
+## Handoff — 2026-12-09, plaintext discovery across VPN / subnets
+- Problem on the real BeerBot (RB3, Yocto image with plaintext rc_agent): AmurCore on a workstation behind the office VPN never listed the robot. The announcement went only to 255.255.255.255 (default-route interface) and stopped for good after connecting, so a restarted AmurCore lost the robot although gRPC reconnected. Plaintext ignored `Amur.Network.address`.
+- `network/arper.*`: announcements go to the directed broadcast of every IPv4 interface that is up (fallback 255.255.255.255) plus `Amur.Network.discovery_hosts` (resolved on every send). After the client starts, announcements continue every `network.announce_period_ms` (default 3000, min 500) and operator replies are ignored (`keepAnnouncing`). Sender/receiver threads capture only `this`; `stopArpingService` shuts the receive socket down so `recvfrom` returns; malformed `OK:` replies are ignored.
+- `main.cpp`: plaintext honours `Amur.Network.address` ("host:port") — connects directly, still announces (its host is added to the unicast targets). mTLS unchanged (explicit address, no announcements).
+- Tests (local Humble container, `colcon build --packages-select rc_agent`): ctest #1-8 PASS. Isolated netns with two dummy interfaces and a fake operator: announcements to 10.99.0.255, 10.98.5.255 and the unicast host at 1 s, after the reply every 3 s; explicit plaintext address connects directly; empty `discovery_hosts = ();` parses. NOT RUN: CI for this commit, real robot over VPN, mTLS path regression on a live operator.
+- Companion: AmurCore Connect button now sends `OK:<grpc port>` to an entered robot IP (inviteRobot); beerbot_yocto rc-agent recipe `BEERBOT_RC_DISCOVERY_HOSTS`.
