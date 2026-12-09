@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "network/tls_credentials.h"
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
@@ -247,12 +248,15 @@ int main(int argc, char **argv)
   // Network ports from parameters
   int bcastPort = paramNode->declare_parameter<int>("network.bcast_port", 11111);
   int arpingPort = paramNode->declare_parameter<int>("network.arping_port", 11112);
+  const int announcePeriodMs = paramNode->declare_parameter<int>("network.announce_period_ms", 3000);
 
   // Configured TLS is never downgraded to plaintext on failure.
   std::shared_ptr<grpc::ChannelCredentials> credentials;
   std::string configured_operator;
+  bool tls_configured = false;
   try {
     const auto tls = rc::transport::loadTlsMaterial(endpoint_config);
+    tls_configured = tls.has_value();
     if (tls) {
       credentials = rc::transport::makeTlsChannelCredentials(*tls);
       if (endpoint_config.searchString("Amur.Network.address", configured_operator) != EXIT_SUCCESS ||
@@ -260,6 +264,9 @@ int main(int argc, char **argv)
         throw std::runtime_error("TLS requires explicit Amur.Network.address (certificate hostname or IP:port)");
     } else {
       credentials = grpc::InsecureChannelCredentials();
+      // Plaintext: an explicit operator (host:port) is optional; without it the
+      // operator is taken from the first discovery reply.
+      endpoint_config.searchString("Amur.Network.address", configured_operator);
     }
     if (!credentials) throw std::runtime_error("Cannot create configured gRPC credentials");
   } catch (const std::exception &error) {
@@ -268,8 +275,21 @@ int main(int argc, char **argv)
     return EXIT_FAILURE;
   }
   auto network = std::make_shared<NetworkController>(controlsPtr, sensorsPtr, mapPtr, credentials);
-  if (configured_operator.empty())
-    network->startArpingService(bcastPort, arpingPort);
+  // Plaintext robots always announce themselves (operator "Available robots"):
+  // broadcast on every interface plus Amur.Network.discovery_hosts and the
+  // configured operator host, which reach operators behind a VPN. mTLS keeps
+  // the explicit-address-only behaviour.
+  const bool announce = !tls_configured;
+  if (announce) {
+    std::vector<std::string> discovery_hosts;
+    endpoint_config.searchStringList("Amur.Network.discovery_hosts", discovery_hosts);
+    if (!configured_operator.empty()) {
+      const auto host = configured_operator.substr(0, configured_operator.rfind(':'));
+      if (std::find(discovery_hosts.begin(), discovery_hosts.end(), host) == discovery_hosts.end())
+        discovery_hosts.push_back(host);
+    }
+    network->startArpingService(bcastPort, arpingPort, std::move(discovery_hosts));
+  }
 
   // Create an AddressSender node that publishes the last connected IP address
   auto addressSenderNode = std::make_shared<AddressSender>(network);
@@ -286,7 +306,8 @@ int main(int argc, char **argv)
     const int result = configured_operator.empty() ? network->runClient() : network->runClient(configured_operator);
     if(result == 0){
       std::cout << "Connection workers started" << std::endl;
-      if (configured_operator.empty()) network->stopArpingService();
+      // Keep announcing (slower) so a restarted operator lists the robot again.
+      if (announce) network->keepAnnouncing(std::chrono::milliseconds(std::max(announcePeriodMs, 500)));
       break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10)); // Wait 10 milliseconds
