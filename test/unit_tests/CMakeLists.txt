@@ -4,6 +4,7 @@ endif()
 
 set(TESTS
     config_unit_tests.cpp
+    image_convert_test.cpp
 #    timer_test.cpp
 
 #    modules/encoder_test.cpp
