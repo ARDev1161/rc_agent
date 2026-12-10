@@ -8,6 +8,8 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/image.hpp>
 
+#include "modules/video/image_convert.h"
+
 namespace rc::video_stream {
 
 class VideoSourceRelay : public rclcpp::Node {
@@ -180,12 +182,25 @@ private:
       return msg;
     }
 
-    sensor_msgs::msg::Image out = msg;
+    sensor_msgs::msg::Image out;  // not a copy of msg: its data would be copied for nothing
+    out.header = msg.header;
+    out.is_bigendian = msg.is_bigendian;
     out.encoding = sensor_msgs::image_encodings::RGB8;
     out.width = static_cast<uint32_t>(dst_width);
     out.height = static_cast<uint32_t>(dst_height);
     out.step = static_cast<sensor_msgs::msg::Image::_step_type>(dst_width * 3);
     out.data.resize(out.step * dst_height);
+
+    if (!is_yuy2 && !is_uyvy) {
+      using rc::video_stream::PixelLayout;
+      const PixelLayout layout = is_mono ? PixelLayout::MONO :
+        (is_mono16 ? PixelLayout::MONO16 :
+        (is_rgba ? PixelLayout::RGBA : (is_bgra ? PixelLayout::BGRA :
+        (is_bgr ? PixelLayout::BGR : PixelLayout::RGB))));
+      scaler_.convert(msg.data.data(), static_cast<int>(msg.width), static_cast<int>(msg.height),
+        msg.step, layout, out.data.data(), dst_width, dst_height);
+      return out;
+    }
 
     const int src_width = static_cast<int>(msg.width);
     const int src_height = static_cast<int>(msg.height);
@@ -284,6 +299,7 @@ private:
   std::string source_topic_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr publisher_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr subscription_;
+  rc::video_stream::RgbScaler scaler_;  ///< cached tables of the fast rgb8 conversion
   rclcpp::Clock system_clock_{RCL_SYSTEM_TIME};  ///< Stamps relayed frames for rosimagesrc.
   std::mutex format_mutex_;
   int target_width_{0};
