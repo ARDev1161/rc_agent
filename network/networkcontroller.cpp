@@ -3,22 +3,36 @@
 
 NetworkController::NetworkController(std::shared_ptr<Controls> controlsPtr,
                                      std::shared_ptr<Sensors> sensorsPtr,
-                                     std::shared_ptr<map_service::GetMapResponse> mapPtr) :
+                                     std::shared_ptr<map_service::GetMapResponse> mapPtr,
+                                     std::shared_ptr<grpc::ChannelCredentials> credentials) :
     controls_(controlsPtr),
     sensors_(sensorsPtr),
     map_(mapPtr),
+    channel_credentials_(std::move(credentials)),
     reconnect_strategy_(std::make_unique<ConstantReconnectStrategy>(std::chrono::milliseconds(1000)))
 {
 }
 
-int NetworkController::startArpingService(int bcastPort, int arpingPort)
+int NetworkController::startArpingService(int bcastPort, int arpingPort,
+                                          std::vector<std::string> unicastHosts)
 {
     setConnectionState(ConnectionState::Discovering);
     if(!arpService)
         arpService = std::make_shared<Arper>(*this, bcastPort, arpingPort);
+    arpService->setInsecure(insecure_control_);
+    for (const auto &host : unicastHosts)
+        std::cout << "Announcing also to " << host << std::endl;
+    arpService->setUnicastHosts(std::move(unicastHosts));
     std::cout << "Arping service started" << std::endl;
 
-    return arpService->startArpingService(connected);
+    return arpService->startArpingService();
+}
+
+void NetworkController::keepAnnouncing(std::chrono::milliseconds period)
+{
+    if (!arpService) return;
+    arpService->setKeepalive(true, period);
+    std::cout << "Announcing every " << period.count() << " ms while connected" << std::endl;
 }
 
 namespace {
@@ -34,6 +48,7 @@ const std::unordered_map<NetworkController::ConnectionState, const char*> kConne
 
 void NetworkController::stopArpingService()
 {
+    if (!arpService) return;
     arpService->stopArpingService();
     std::cout << "Arping service stopped" << std::endl;
 }
@@ -79,15 +94,27 @@ int NetworkController::runClient(std::string &server_address, bool tryConnectIfF
     if (client_started_) {
         return connected ? 0 : -1;
     }
+    if (!channel_credentials_) return -1;
     client_started_ = true;
 
     setConnectionState(ConnectionState::Connecting);
     clientPtr = std::make_shared<grpcClient>(
-        grpc::CreateChannel(server_address, grpc::InsecureChannelCredentials()),
+        [&] {
+            // gRPC's default reconnect backoff grows to 120 s, so after the operator app was
+            // restarted the robot could stay "not connected" for a minute or more. Cap it so a
+            // restarted AmurCore is picked up within ~2 s. Retry pacing only; no auth change.
+            grpc::ChannelArguments args;
+            args.SetInt(GRPC_ARG_INITIAL_RECONNECT_BACKOFF_MS, 500);
+            args.SetInt(GRPC_ARG_MIN_RECONNECT_BACKOFF_MS, 500);
+            args.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 2000);
+            return grpc::CreateCustomChannel(server_address, channel_credentials_, args);
+        }(),
         controls_,
         sensors_,
-        map_
+        map_,
+        tryConnectIfFailed
     );
+    clientPtr->setInsecureControl(insecure_control_);
 
     size_t pos = server_address.find(':');
     lastConnectedIP = server_address.substr(0, pos);
@@ -167,8 +194,7 @@ int NetworkController::runClient(bool tryConnectToUnverified)
 
         std::cout << "Connecting to - " << curAddr << std::endl;
         setConnectionState(ConnectionState::Connecting);
-        runClient(curAddr, true);
-        return 0;
+        return runClient(curAddr, true);
     }
 
     return connected ? 0 : -1;
@@ -176,7 +202,7 @@ int NetworkController::runClient(bool tryConnectToUnverified)
 
 int NetworkController::runServer(std::string &address_mask)
 {
-    std::thread thr([&]()
+    std::thread thr([this, address_mask]()
      {
       grpc::EnableDefaultHealthCheckService(true);
       grpc::reflection::InitProtoReflectionServerBuilderPlugin();
@@ -193,6 +219,11 @@ int NetworkController::runServer(std::string &address_mask)
 
       // Finally assemble the server.
       std::unique_ptr<grpc::Server> server(builder.BuildAndStart());
+      if (!server) {
+          // A failed bind must not dereference a null server in the detached worker.
+          std::cerr << "Failed to start gRPC server on " << address_mask << std::endl;
+          return;
+      }
       std::cout << "Server listening on " << address_mask << std::endl;
 
       // Wait for the server to shutdown. Note that some other thread must be

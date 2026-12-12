@@ -19,6 +19,7 @@ void processNavCommand(const NavCommandRequest &request, RobotNavigator &navigat
 
 NavCommandResponse createNavCommandResponse(RobotNavigator &navigator_node, const NavCommandRequest &request) {
     NavCommandResponse response;
+    response.set_command_id(request.command_id());
 
     const auto statusToString = [](CommandStatus status) {
         switch (status) {
@@ -30,7 +31,7 @@ NavCommandResponse createNavCommandResponse(RobotNavigator &navigator_node, cons
         }
     };
 
-    static CommandStatus previousStatus = IN_PROGRESS;
+    static thread_local CommandStatus previousStatus = IN_PROGRESS;
     if (navigator_node.isTaskComplete()) {
         auto result = navigator_node.getResult();
         switch (result) {
@@ -47,6 +48,7 @@ NavCommandResponse createNavCommandResponse(RobotNavigator &navigator_node, cons
                 response.set_status(FAILURE);
                 break;
         }
+        if (response.status() == FAILURE) response.set_detail(navigator_node.getFailureDetail());
     } else {
         response.set_status(IN_PROGRESS);
     }

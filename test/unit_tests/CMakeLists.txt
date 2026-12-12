@@ -4,6 +4,7 @@ endif()
 
 set(TESTS
     config_unit_tests.cpp
+    image_convert_test.cpp
 #    timer_test.cpp
 
 #    modules/encoder_test.cpp
@@ -24,4 +25,4 @@ target_link_libraries(rc_agent_unit_tests
     GTest::Main
 )
 
-add_test(test_all amurcontroller_unit_tests)
+add_test(NAME test_all COMMAND rc_agent_unit_tests)

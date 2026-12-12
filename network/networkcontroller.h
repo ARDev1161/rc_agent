@@ -75,6 +75,7 @@ private:
     grpcServer service;
     /// Shared pointer to gRPC client instance.
     std::shared_ptr<grpcClient> clientPtr;
+    std::shared_ptr<grpc::ChannelCredentials> channel_credentials_;
 
     /// List of pointers to control machines.
     std::vector<ControlMachine*> controlMachineAddresses;
@@ -88,6 +89,9 @@ private:
     ConnectionState connection_state_{ConnectionState::Discovering};
     /// Strategy defining reconnection backoff.
     std::unique_ptr<ReconnectStrategy> reconnect_strategy_;
+
+    /// Plaintext operator stream may carry motion and navigation (no TLS configured).
+    bool insecure_control_{false};
 
     /// Guard to avoid spawning multiple clients in parallel.
     bool client_started_{false};
@@ -103,7 +107,16 @@ public:
      */
     NetworkController(std::shared_ptr<Controls> controlsPtr,
                       std::shared_ptr<Sensors> sensorsPtr,
-                      std::shared_ptr<map_service::GetMapResponse> mapPtr);
+                      std::shared_ptr<map_service::GetMapResponse> mapPtr,
+                      std::shared_ptr<grpc::ChannelCredentials> credentials = grpc::InsecureChannelCredentials());
+
+    /**
+     * @brief Lets the operator stream control the robot without TLS and
+     * announces the robot as insecure. Only for robots without certificates;
+     * call before startArpingService() and runClient().
+     */
+    void setInsecureControl(bool insecure) { insecure_control_ = insecure; }
+
 
     /**
      * @brief Starts the ARP ping service.
@@ -112,9 +125,19 @@ public:
      *
      * @param bcastPort Broadcast port number.
      * @param arpingPort ARP service port number.
+     * @param unicastHosts Operators announced to directly (VPN, other subnets).
      * @return int Return code from starting the ARP service.
      */
-    int startArpingService(int bcastPort, int arpingPort);
+    int startArpingService(int bcastPort, int arpingPort,
+                           std::vector<std::string> unicastHosts = {});
+
+    /**
+     * @brief Keeps announcing the robot after it connected (slower, replies ignored),
+     * so a restarted operator lists it again.
+     *
+     * @param period Announcement period while connected.
+     */
+    void keepAnnouncing(std::chrono::milliseconds period);
 
     /**
      * @brief Stops the ARP ping service.

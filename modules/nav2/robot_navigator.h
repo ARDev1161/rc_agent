@@ -4,7 +4,11 @@
 #include <memory>
 #include <string>
 #include <mutex>
+#include <atomic>
+#include <cstdint>
 #include <chrono>
+#include <functional>
+#include <deque>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -15,7 +19,7 @@
 #include <nav2_msgs/action/spin.hpp>
 #include <lifecycle_msgs/srv/get_state.hpp>
 #include <google/protobuf/util/message_differencer.h>
-#include "navigation.pb.h"
+#include "robot.pb.h"
 
 using namespace Navigation;
 using namespace std::placeholders;
@@ -39,11 +43,20 @@ public:
      * @param nav_cmd_req Shared pointer to the NavCommandRequest protobuf message.
      * @param nav_cmd_resp Shared pointer to the NavCommandResponse protobuf message.
      * @param grpc_mutex Reference to a mutex used for thread-safe gRPC operations.
+     * @param options ROS2 parameter overrides for trusted Nav2 endpoint names.
      */
     explicit RobotNavigator(const std::string &node_name,
                             std::shared_ptr<NavCommandRequest> nav_cmd_req,
                             std::shared_ptr<NavCommandResponse> nav_cmd_resp,
-                            std::mutex &grpc_mutex);
+                            std::mutex &grpc_mutex,
+                            const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
+
+    /** Bind the navigation mailbox to the owning gRPC snapshots. */
+    RobotNavigator(const std::string &node_name,
+                   std::shared_ptr<Robot::Controls> controls,
+                   std::shared_ptr<Robot::Sensors> sensors,
+                   std::mutex &grpc_mutex,
+                   const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
 
     /**
      * @brief Destructor for RobotNavigator.
@@ -100,12 +113,17 @@ public:
      */
     bool isTaskComplete();
 
+    /** Whether Nav2 has accepted the most recently dispatched goal. */
+    bool hasAcceptedGoal() const;
+
     /**
      * @brief Retrieves the result code of the last navigation task.
      *
      * @return The result code as defined in rclcpp_action::ResultCode.
      */
     rclcpp_action::ResultCode getResult();
+    /// Reason of the last unsuccessful outcome for the operator; empty if none.
+    std::string getFailureDetail();
 
     // Methods for retrieving feedback
 
@@ -174,18 +192,24 @@ private:
 
     // Template callback methods for handling action server responses
     template <typename T>
-    void goalResponseCallback(typename rclcpp_action::ClientGoalHandle<T>::SharedPtr goal_handle);
+    void goalResponseCallback(typename rclcpp_action::ClientGoalHandle<T>::SharedPtr goal_handle, std::uint64_t generation);
     template <typename T>
-    void feedbackCallback(typename rclcpp_action::ClientGoalHandle<T>::SharedPtr, const std::shared_ptr<const typename T::Feedback> feedback);
+    void feedbackCallback(typename rclcpp_action::ClientGoalHandle<T>::SharedPtr, const std::shared_ptr<const typename T::Feedback> feedback, std::uint64_t generation);
     template <typename T>
-    void resultCallback(const typename rclcpp_action::ClientGoalHandle<T>::WrappedResult &result);
+    void resultCallback(const typename rclcpp_action::ClientGoalHandle<T>::WrappedResult &result, std::uint64_t generation);
 
+    std::atomic<std::uint64_t> goal_generation_{0}; ///< Ignore late callbacks from superseded goals
+    mutable std::mutex active_goal_mutex_;                          ///< Protect current goal cancellation
+    std::uint64_t active_goal_generation_{0};
+    bool cancel_requested_{false};                          ///< Cancellation before goal acceptance
+    std::function<void()> cancel_active_goal_;              ///< Cancel only the accepted current goal
     bool task_completed_;                                   ///< Flag indicating if the current task is completed
     rclcpp_action::ResultCode result_code_;                 ///< Result code of the last navigation task
     rclcpp::Time last_feedback_time_;                       ///< Timestamp of the last feedback update
 
     std::mutex &grpc_mutex_;                                ///< Mutex for thread-safe gRPC operations
     std::mutex task_mutex_;                                 ///< Mutex for protecting task-related data
+    std::string failure_detail_;                            ///< Operator-facing reason, under result_mutex_
     std::mutex result_mutex_;                               ///< Mutex for protecting the result code
     std::mutex feedback_mutex_;                             ///< Mutex for protecting feedback callback
     mutable std::mutex feedback_data_mutex_;                ///< Mutex for protecting feedback data
@@ -197,6 +221,11 @@ private:
     double spin_feedback_;                                  ///< Feedback value for spin action
 
     // Protobuf messages for navigation commands
+    std::shared_ptr<Robot::Controls> controls_;
+    std::shared_ptr<Robot::Sensors> sensors_;
+    void checkOwnedNavCommand();
+    std::deque<std::string> recent_command_ids_;
+    bool owned_goal_started_ = false;
     std::shared_ptr<NavCommandRequest> nav_cmd_req_;
     std::shared_ptr<NavCommandResponse> nav_cmd_resp_;
 
