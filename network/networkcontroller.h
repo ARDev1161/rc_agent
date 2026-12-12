@@ -90,6 +90,9 @@ private:
     /// Strategy defining reconnection backoff.
     std::unique_ptr<ReconnectStrategy> reconnect_strategy_;
 
+    /// Plaintext operator stream may carry motion and navigation (no TLS configured).
+    bool insecure_control_{false};
+
     /// Guard to avoid spawning multiple clients in parallel.
     bool client_started_{false};
 
@@ -106,6 +109,14 @@ public:
                       std::shared_ptr<Sensors> sensorsPtr,
                       std::shared_ptr<map_service::GetMapResponse> mapPtr,
                       std::shared_ptr<grpc::ChannelCredentials> credentials = grpc::InsecureChannelCredentials());
+
+    /**
+     * @brief Lets the operator stream control the robot without TLS and
+     * announces the robot as insecure. Only for robots without certificates;
+     * call before startArpingService() and runClient().
+     */
+    void setInsecureControl(bool insecure) { insecure_control_ = insecure; }
+
 
     /**
      * @brief Starts the ARP ping service.

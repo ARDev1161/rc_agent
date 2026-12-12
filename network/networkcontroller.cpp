@@ -19,6 +19,7 @@ int NetworkController::startArpingService(int bcastPort, int arpingPort,
     setConnectionState(ConnectionState::Discovering);
     if(!arpService)
         arpService = std::make_shared<Arper>(*this, bcastPort, arpingPort);
+    arpService->setInsecure(insecure_control_);
     for (const auto &host : unicastHosts)
         std::cout << "Announcing also to " << host << std::endl;
     arpService->setUnicastHosts(std::move(unicastHosts));
@@ -113,6 +114,7 @@ int NetworkController::runClient(std::string &server_address, bool tryConnectIfF
         map_,
         tryConnectIfFailed
     );
+    clientPtr->setInsecureControl(insecure_control_);
 
     size_t pos = server_address.find(':');
     lastConnectedIP = server_address.substr(0, pos);

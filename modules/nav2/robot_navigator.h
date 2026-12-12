@@ -122,6 +122,8 @@ public:
      * @return The result code as defined in rclcpp_action::ResultCode.
      */
     rclcpp_action::ResultCode getResult();
+    /// Reason of the last unsuccessful outcome for the operator; empty if none.
+    std::string getFailureDetail();
 
     // Methods for retrieving feedback
 
@@ -207,6 +209,7 @@ private:
 
     std::mutex &grpc_mutex_;                                ///< Mutex for thread-safe gRPC operations
     std::mutex task_mutex_;                                 ///< Mutex for protecting task-related data
+    std::string failure_detail_;                            ///< Operator-facing reason, under result_mutex_
     std::mutex result_mutex_;                               ///< Mutex for protecting the result code
     std::mutex feedback_mutex_;                             ///< Mutex for protecting feedback callback
     mutable std::mutex feedback_data_mutex_;                ///< Mutex for protecting feedback data

@@ -44,6 +44,10 @@ class grpcClient
     std::vector<grpc::ClientContext*> activeContexts;
     bool registerStreamContext(grpc::ClientContext &context);
     void unregisterStreamContext(grpc::ClientContext &context);
+    /// Plaintext operator stream is trusted for navigation and velocity
+    /// (robot without TLS certificates). Off: only mutual TLS peers are.
+    std::atomic<bool> insecure_control_{false};
+    bool trustedOperator(grpc::ClientContext &context) const;
     /// Flag to indicate whether to retry connection if it fails.
     bool retryConnect;
     /// Delay (in milliseconds) between connection retry attempts.
@@ -63,6 +67,8 @@ class grpcClient
     std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> renew_velocity_;
 
  public:
+    void setInsecureControl(bool insecure) { insecure_control_ = insecure; }
+
     void setVelocityCallbacks(
         std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> grant,
         std::function<bool(const rc::api::v2::VelocityCommand&)> apply,

@@ -48,6 +48,7 @@ NavCommandResponse createNavCommandResponse(RobotNavigator &navigator_node, cons
                 response.set_status(FAILURE);
                 break;
         }
+        if (response.status() == FAILURE) response.set_detail(navigator_node.getFailureDetail());
     } else {
         response.set_status(IN_PROGRESS);
     }
