@@ -102,5 +102,7 @@ message NavCommandResponse {
   optional Response response = 2;
   // Identifies the request whose feedback or outcome is reported.
   string command_id = 3;
-
+  // Human-readable reason for FAILURE (e.g. Nav2 not running, no TLS
+  // operator); empty otherwise and from agents that do not report it.
+  string detail = 4;
 }

@@ -22,6 +22,10 @@ int Arper::getArpMsg()
     arpMessage += System::Info::getMachineID();
     if(arpingPort > 0)
         arpMessage += ":" + std::to_string(arpingPort);
+    // Operators list the robot as insecure (control without TLS). Older
+    // operators read only the first three fields.
+    if(insecure_)
+        arpMessage += std::string(arpingPort > 0 ? "" : ":0") + ":insecure";
     return 0;
 }
 

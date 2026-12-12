@@ -163,6 +163,8 @@ class Arper
     int arpingPort;
     /// Message to be sent in the ARP broadcast
     std::string arpMessage;
+    /// Appends ":insecure" to the announcement (plaintext operator control).
+    std::atomic<bool> insecure_{false};
 
     /// Observer to notify about discovered control machines
     IControlMachineObserver &observer_;
@@ -237,6 +239,12 @@ public:
      * @param period Announcement period in keepalive mode.
      */
     void setKeepalive(bool keepalive, std::chrono::milliseconds period = std::chrono::milliseconds(3000));
+
+    /**
+     * @brief Marks the robot as controllable without TLS: the announcement
+     * becomes "AMUR:<machine-id>:<arping-port>:insecure". Call before start.
+     */
+    void setInsecure(bool insecure) { insecure_ = insecure; }
 
     /**
      * @brief Current announcement destinations: per-interface broadcast

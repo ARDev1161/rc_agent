@@ -76,16 +76,17 @@ void RobotNavigator::checkOwnedNavCommand()
         sensors_->clear_navcontrolstatus();
         return;
     }
-    const auto reply = [this, &request](CommandStatus status) {
+    const auto reply = [this, &request](CommandStatus status, const char *detail = "") {
         auto *response = sensors_->mutable_navcontrolstatus();
         response->Clear();
         response->set_command_id(request.command_id());
         response->set_status(status);
+        response->set_detail(detail);
     };
     if (request.command_id() != last_command_.command_id()) {
         if (std::find(recent_command_ids_.begin(), recent_command_ids_.end(),
                       request.command_id()) != recent_command_ids_.end()) {
-            reply(FAILURE);
+            reply(FAILURE, "command id was already used");
             return;
         }
         recent_command_ids_.push_back(request.command_id());
@@ -96,7 +97,8 @@ void RobotNavigator::checkOwnedNavCommand()
         const bool cancel = request.command_case() == NavCommandRequest::kCancelTask;
         if ((owned_goal_started_ && !isTaskComplete() && !cancel) ||
             (cancel && !owned_goal_started_)) {
-            reply(FAILURE);
+            reply(FAILURE, cancel ? "no navigation task to cancel"
+                                  : "another navigation task is running; cancel it first");
             return;
         }
         last_command_.CopyFrom(request);
@@ -258,6 +260,11 @@ rclcpp_action::ResultCode RobotNavigator::getResult() {
     return result_code_;    
 }
 
+std::string RobotNavigator::getFailureDetail() {
+    std::lock_guard<std::mutex> lock(result_mutex_);
+    return failure_detail_;
+}
+
 std::string RobotNavigator::getCurrentTaskType() const {
   std::lock_guard<std::mutex> lock(feedback_data_mutex_);
   return current_task_type_;
@@ -300,6 +307,7 @@ void RobotNavigator::sendGoal(
     {
         std::lock_guard<std::mutex> lock(result_mutex_);
         result_code_ = rclcpp_action::ResultCode::UNKNOWN;
+        failure_detail_.clear();
     }
     // Ставим флаг, что задача ещё не завершена
     {
@@ -347,6 +355,12 @@ void RobotNavigator::sendGoal(
         {
             std::lock_guard<std::mutex> lock(result_mutex_);
             result_code_ = rclcpp_action::ResultCode::UNKNOWN;
+            const char *action = "navigation";
+            if constexpr (std::is_same_v<ActionT, NavigateToPose>) action = "navigate_to_pose";
+            else if constexpr (std::is_same_v<ActionT, NavigateThroughPoses>) action = "navigate_through_poses";
+            else if constexpr (std::is_same_v<ActionT, FollowWaypoints>) action = "follow_waypoints";
+            else if constexpr (std::is_same_v<ActionT, Spin>) action = "spin";
+            failure_detail_ = std::string("Nav2 is not running: no ") + action + " action server";
         }
         {
             std::lock_guard<std::mutex> lock(task_mutex_);
@@ -369,6 +383,7 @@ void RobotNavigator::goalResponseCallback(typename rclcpp_action::ClientGoalHand
         {
             std::lock_guard<std::mutex> lock(result_mutex_);
             result_code_ = rclcpp_action::ResultCode::UNKNOWN;
+            failure_detail_ = "Nav2 rejected the goal (not active yet or invalid goal)";
         }
         {
             std::lock_guard<std::mutex> lock(task_mutex_);
@@ -445,6 +460,11 @@ void RobotNavigator::resultCallback(const typename rclcpp_action::ClientGoalHand
     {
         std::lock_guard<std::mutex> lock(result_mutex_);
         result_code_ = result.code;
+        if (result.code == rclcpp_action::ResultCode::ABORTED)
+            failure_detail_ = "Nav2 aborted the goal (no path, no localization or robot stuck)";
+        else if (result.code != rclcpp_action::ResultCode::SUCCEEDED &&
+                 result.code != rclcpp_action::ResultCode::CANCELED)
+            failure_detail_ = "Nav2 returned an unknown result";
     }
     {
         std::lock_guard<std::mutex> lock(task_mutex_);

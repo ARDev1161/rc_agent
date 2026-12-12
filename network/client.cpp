@@ -24,6 +24,15 @@ bool authenticatedVelocityPeer(grpc::ClientContext &context)
     return transport.size() == 1 && transport.front() == "ssl";
 }
 
+} // namespace
+
+bool grpcClient::trustedOperator(grpc::ClientContext &context) const
+{
+    return authenticatedVelocityPeer(context) || insecure_control_.load();
+}
+
+namespace {
+
 template<typename UnregisterFn>
 struct ActiveContextGuard {
     grpc::ClientContext &context;
@@ -294,7 +303,7 @@ grpc::Status grpcClient::DataStreamExchange()
                 {
                     std::lock_guard<std::mutex> lock(velocity_hooks_mutex_);
                     if (owner.owns_lock() && !stoppedStream.load() &&
-                        authenticatedVelocityPeer(context) && outgoing.has_robot_info() &&
+                        trustedOperator(context) && outgoing.has_robot_info() &&
                         outgoing.robot_info().has_base() && grant_velocity_ &&
                         apply_velocity_ && revoke_velocity_) {
                         const auto now = Clock::now();
@@ -351,7 +360,7 @@ grpc::Status grpcClient::DataStreamExchange()
                 // The generic Controls snapshot must never be a second motion path.
                 incoming.clear_velocity_command();
                 incoming.clear_request_velocity_lease();
-                if (!authenticatedVelocityPeer(context) || !outgoing.has_robot_info()) {
+                if (!trustedOperator(context) || !outgoing.has_robot_info()) {
                     incoming.clear_navcontrol();
                     incoming.clear_video_config();
                 }

@@ -275,6 +275,15 @@ int main(int argc, char **argv)
     return EXIT_FAILURE;
   }
   auto network = std::make_shared<NetworkController>(controlsPtr, sensorsPtr, mapPtr, credentials);
+  if (!tls_configured) {
+    // No robot certificates: the robot is configured for plaintext. The
+    // operator may still drive and navigate it, but the robot is announced
+    // and shown as insecure. With TLS only authenticated peers may.
+    network->setInsecureControl(true);
+    RCLCPP_WARN(paramNode->get_logger(),
+                "INSECURE: no TLS configured (Amur.Network.tls); the plaintext operator "
+                "may drive and navigate this robot");
+  }
   // Plaintext robots always announce themselves (operator "Available robots"):
   // broadcast on every interface plus Amur.Network.discovery_hosts and the
   // configured operator host, which reach operators behind a VPN. mTLS keeps
