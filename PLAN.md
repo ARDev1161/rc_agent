@@ -1748,3 +1748,10 @@ New headless integration tests complement the earlier protobuf-only and full-bui
 - MapNode: TF listener created last (destroying it right after construction could hang in join; flaky map_endpoint_binding_test ~1/20).
 - VideoSourceRelay: source topic under warn_mutex_.
 - Tests: Humble container colcon test 72/72, map_endpoint_binding_test 40/40; rc_agent run and stopped by SIGINT/SIGTERM in discovery and with running streams: exit 0 in 110-180 ms. NOT RUN: Nav2 restart during a goal, operator address change, robot hardware. Open: v2_peer_dds_smoke fails only in an ASan build (garbage in grpc ClientContext read by grpc inline code, independent of which project TU is uninstrumented; Release under valgrind and CI Debug pass).
+
+## Handoff — 2026-12-13, AddressSanitizer CI job
+- New job `ros2-humble-asan` (all ctest tests, LeakSanitizer on). The ASan-only v2_peer_dds_smoke failure noted above is RESOLVED: with ASan, grpc 1.30 headers add a `leak_checker` member to `gpr_mu` (sync_posix.h, GRPC_ASAN_ENABLED), so ASan-built code and the distro libgrpc++ (no ASan) disagree on the layout of `ClientContext`; a 30-line streaming client reproduces it. ASan builds pass `-DGRPC_ASAN_SUPPRESSED`. No rc_agent bug.
+- ASan found a real leak: `load*EndpointProfile` returned `Profile{endpointOrDefault(...), ...}`; GCC < 13 (PR 66139) does not destroy already built members when a later initializer throws (malformed config). Now assigned member by member. Remaining LSan suppression: libconfig++'s lexer on malformed input.
+- ros2-humble-build peer pin moved 6f16b64 -> AmurCore 3cf62e8 (6f16b64 lacked navigation `detail`, so the proto cmp failed since 8299115).
+- Source-text guards updated for the new design: runServer owns its server (no detached thread), shutdown() revokes the stream before stopping discovery and joins threads; cancel closure checks the generation before `async_cancel_goal(handle, ...)`.
+- Local container run of the exact job: build OK, 9/9 tests (incl. v2_peer_dds_smoke) pass under ASan+LSan.

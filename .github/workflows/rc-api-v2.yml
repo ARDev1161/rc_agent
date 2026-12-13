@@ -140,7 +140,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ARDev1161/AmurCore
-          ref: 6f16b6458116bb88a3893de336f09cb6b7734f23
+          ref: 3cf62e8755b36bb508afa54167e4596da7454551
           path: operator-peer
           persist-credentials: false
       - name: Exclude operator checkout from colcon discovery
@@ -180,6 +180,61 @@ jobs:
           colcon test-result --verbose
           ctest --test-dir build/rc_agent --output-on-failure --no-tests=error -R '^v2_peer_dds_smoke$'
 
+
+  ros2-humble-asan:
+    name: ROS2 Humble tests under AddressSanitizer
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    container:
+      image: ros:humble-ros-base
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout the verified AmurCore peer
+        uses: actions/checkout@v4
+        with:
+          repository: ARDev1161/AmurCore
+          ref: 3cf62e8755b36bb508afa54167e4596da7454551
+          path: operator-peer
+          persist-credentials: false
+      - name: Exclude operator checkout from colcon discovery
+        run: touch operator-peer/COLCON_IGNORE
+      - name: Install ROS2/Nav2, C++ and system gRPC
+        shell: bash
+        run: |
+          apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update
+          apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y python3-colcon-common-extensions ros-humble-nav2-msgs \
+            ros-humble-rclcpp-action ros-humble-ament-cmake-gtest ros-humble-tf2-ros \
+            ros-humble-sensor-msgs ros-humble-std-msgs ros-humble-lifecycle-msgs ros-humble-action-msgs \
+            libboost-system-dev libconfig++-dev nlohmann-json3-dev \
+            libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc openssl
+      # GRPC_ASAN_SUPPRESSED: with ASan, grpc 1.30 headers add a leak_checker
+      # member to gpr_mu (sync_posix.h), so ASan-built code disagrees with the
+      # distro libgrpc++ (built without ASan) on the layout of ClientContext:
+      # garbage reads and "API misuse" asserts in any streaming call.
+      - name: Build rc_agent with AddressSanitizer
+        shell: bash
+        run: |
+          set -eo pipefail
+          source /opt/ros/humble/setup.bash
+          set -u
+          colcon build --build-base build-asan --install-base install-asan --base-paths . --packages-select rc_agent \
+            --cmake-args -DGRPC_FETCHCONTENT=OFF -DCMAKE_BUILD_TYPE=Debug "-DRC_API_V2_OPERATOR_SOURCE=$GITHUB_WORKSPACE/operator-peer" \
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address -fno-omit-frame-pointer -DGRPC_ASAN_SUPPRESSED" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address" "-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address" \
+            --event-handlers console_direct+
+      - name: Run tests under AddressSanitizer and LeakSanitizer
+        shell: bash
+        run: |
+          set -eo pipefail
+          source /opt/ros/humble/setup.bash
+          set -u
+          # new_delete_type_mismatch: known rclcpp (Humble) false positive.
+          # LSan: libconfig++ leaks the message buffers of its parse/setting
+          # exceptions (the config tests exercise malformed files).
+          printf 'leak:libconfig\nleak:libconfig++\n' > "$RUNNER_TEMP/lsan.supp"
+          export ASAN_OPTIONS=detect_leaks=1:new_delete_type_mismatch=0:fast_unwind_on_malloc=0
+          export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp"
+          ctest --test-dir build-asan/rc_agent --output-on-failure --no-tests=error
 
   real-peer-grpc-loopback:
     name: P1 real AmurCore and rc_agent gRPC pair
