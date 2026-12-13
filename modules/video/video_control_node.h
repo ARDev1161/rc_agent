@@ -152,12 +152,13 @@ private:
     }
   }
 
-  void setRelaySource(const video::VideoSource &source)
+  void setRelaySource(const video::VideoSource &source, double fps)
   {
     if (relay_ && source.type() == video::ROS_IMAGE_TOPIC) {
       // RGB relay stays at its local format. The encoded stream changes
       // resolution/FPS/bitrate independently in the GStreamer sender.
       relay_->updateTargetFormat(default_width_, default_height_, "rgb8");
+      relay_->setMaxFps(fps);
       relay_->updateSource(source.name());
     }
   }
@@ -185,7 +186,7 @@ private:
     if (!gscam_params_ || !gscam_params_->service_is_ready()) {
       // The launch file can use a fixed gst_pipeline fallback without
       // a GSCam service. Keep feeding its relay, but do not claim a resize.
-      if (source_available) setRelaySource(desired);
+      if (source_available) setRelaySource(desired, default_fps_);
       pending_.reset();
       last_source_.Clear();
       last_format_.Clear();
@@ -198,7 +199,7 @@ private:
         try {
           const auto result = pending_->result.get();
           if (result.size() == 1 && result.front().successful) {
-            setRelaySource(pending_->source);
+            setRelaySource(pending_->source, pending_->format.fps());
             last_source_ = pending_->source;
             last_format_ = pending_->format;
             last_pipeline_ = pending_->pipeline;
@@ -227,14 +228,14 @@ private:
     if (pipeline == last_pipeline_) {
       if (!sameSource(desired, last_source_)) {
         // Switching between ROS cameras uses the same sender pipeline.
-        setRelaySource(desired);
+        setRelaySource(desired, format.fps());
         last_source_ = desired;
         updateStatus(sources, last_source_, last_format_, client);
       }
       return;
     }
     try {
-      if (last_pipeline_.empty()) setRelaySource(desired);
+      if (last_pipeline_.empty()) setRelaySource(desired, format.fps());
       pending_ = PendingConfig{
           desired, format, pipeline, std::chrono::steady_clock::now() + std::chrono::seconds(5),
           gscam_params_->set_parameters({rclcpp::Parameter("gscam_config", pipeline)})};
