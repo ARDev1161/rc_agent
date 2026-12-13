@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <string>
 
@@ -34,11 +35,20 @@ public:
     }
     source_topic_ = topic;
     warned_for_source_ = false;
+    {
+      std::lock_guard<std::mutex> lock(format_mutex_);
+      have_last_frame_ = false;
+    }
     subscription_.reset();
     subscription_ = create_subscription<sensor_msgs::msg::Image>(
       source_topic_,
       rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::Image::SharedPtr msg) {
+        // Drop frames the encoder would drop anyway before the rgb8
+        // conversion and the DDS hop to the sender (30 fps camera, 15 fps stream).
+        if (!acceptFrame(std::chrono::steady_clock::now())) {
+          return;
+        }
         auto out = normalizeImage(*msg);
         // rosimagesrc derives buffer PTS from header.stamp against the clock of its own
         // internal node, which always runs on system time (separate ROS context, no
@@ -60,12 +70,39 @@ public:
     target_encoding_ = encoding;
   }
 
+  /**
+   * @brief Limit the relayed frame rate to the encoder frame rate.
+   * @param fps Maximum frames per second; 0 or less relays every frame.
+   */
+  void setMaxFps(double fps)
+  {
+    std::lock_guard<std::mutex> lock(format_mutex_);
+    min_interval_ = fps > 0.0 ? std::chrono::duration<double>(1.0 / fps)
+                              : std::chrono::duration<double>::zero();
+  }
+
   const std::string &outputTopic() const
   {
     return output_topic_;
   }
 
 private:
+  bool acceptFrame(std::chrono::steady_clock::time_point now)
+  {
+    std::lock_guard<std::mutex> lock(format_mutex_);
+    if (min_interval_.count() <= 0.0) {
+      return true;
+    }
+    // 10 % slack: a 30 fps source limited to 15 fps keeps every second frame
+    // even when its arrival jitters by a few milliseconds.
+    if (have_last_frame_ && now - last_frame_ < min_interval_ * 0.9) {
+      return false;
+    }
+    have_last_frame_ = true;
+    last_frame_ = now;
+    return true;
+  }
+
   static size_t bytesPerPixel(const std::string &encoding)
   {
     if (encoding == sensor_msgs::image_encodings::RGB8 ||
@@ -305,6 +342,9 @@ private:
   int target_width_{0};
   int target_height_{0};
   std::string target_encoding_;
+  std::chrono::duration<double> min_interval_{0.0};  ///< 0: relay every frame
+  std::chrono::steady_clock::time_point last_frame_;
+  bool have_last_frame_{false};
   std::mutex warn_mutex_;
   bool warned_for_source_{false};
 };

@@ -28,13 +28,20 @@ inline video::VideoFormat encoderFormat(const video::VideoFormat &request,
     return out;
 }
 
-/** Build the sender from a local source description and normalized encoder format. */
+/**
+ * Build the sender from a local source description and normalized encoder format.
+ *
+ * videorate comes first so frames above the encoder rate are dropped before any
+ * conversion. The second tee branch only feeds GSCam's appsink (its /image_raw
+ * has no consumer), so it runs at 1 fps.
+ */
 inline std::string h264Pipeline(const std::string &source, const video::VideoFormat &format,
                                 const std::string &host, int port)
 {
-    return source + " ! videoconvert ! tee name=t"
-           " t. ! queue leaky=downstream max-size-buffers=4 ! videoconvert ! videoscale method=1"
-           " ! videorate ! video/x-raw,format=I420,width=" + std::to_string(format.width()) +
+    return source + " ! videorate drop-only=true ! video/x-raw,framerate=" +
+           std::to_string(static_cast<int>(format.fps())) + "/1 ! tee name=t"
+           " t. ! queue leaky=downstream max-size-buffers=2 ! videoconvert ! videoscale method=1"
+           " ! video/x-raw,format=I420,width=" + std::to_string(format.width()) +
            ",height=" + std::to_string(format.height()) +
            ",framerate=" + std::to_string(static_cast<int>(format.fps())) + "/1"
            " ! x264enc tune=zerolatency bitrate=" + std::to_string(format.bitrate_kbps()) +
@@ -42,7 +49,8 @@ inline std::string h264Pipeline(const std::string &source, const video::VideoFor
            " ! rtph264pay pt=96 config-interval=1"
            " ! udpsink host=" + host + " port=" + std::to_string(port) +
            " sync=false async=false"
-           " t. ! queue ! videoconvert";
+           " t. ! queue leaky=downstream max-size-buffers=1 ! videorate drop-only=true"
+           " ! video/x-raw,framerate=1/1 ! videoconvert";
 }
 
 } // namespace rc::video_stream

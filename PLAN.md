@@ -1732,3 +1732,10 @@ New headless integration tests complement the earlier protobuf-only and full-bui
 - `main.cpp`: plaintext honours `Amur.Network.address` ("host:port") — connects directly, still announces (its host is added to the unicast targets). mTLS unchanged (explicit address, no announcements).
 - Tests (local Humble container, `colcon build --packages-select rc_agent`): ctest #1-8 PASS. Isolated netns with two dummy interfaces and a fake operator: announcements to 10.99.0.255, 10.98.5.255 and the unicast host at 1 s, after the reply every 3 s; explicit plaintext address connects directly; empty `discovery_hosts = ();` parses. NOT RUN: CI for this commit, real robot over VPN, mTLS path regression on a live operator.
 - Companion: AmurCore Connect button now sends `OK:<grpc port>` to an entered robot IP (inviteRobot); beerbot_yocto rc-agent recipe `BEERBOT_RC_DISCOVERY_HOSTS`.
+
+## Handoff — 2026-12-13, video relay/sender CPU on the RB3
+- Problem: on BeerBot the video chain (OAK-D 30 fps 640x360 bgr8 -> relay rgb8 640x480 -> GSCam x264) cost ~1 core while the robot was idle; Nav2/SLAM odometry suffered from CPU load. x264 itself is cheap (~11 % of a core at 640x480@15); the cost is converting and moving 30 frames/s of which the sender kept 15.
+- `video_source_relay.h`: `setMaxFps()` drops frames above the encoder rate before the rgb8 conversion and the DDS hop (10 % slack). `video_control_node.h` passes the normalized encoder fps (fallback without GSCam service: `default_fps`).
+- `video_streaming_config.h` `h264Pipeline`: `videorate drop-only=true` + framerate caps right after the source, one `videoconvert` before x264, the appsink tee branch at 1 fps (GSCam's /image_raw has no consumer). Output caps (I420, width/height, H264/RTP) unchanged.
+- Robot evidence: the same GSCam pipeline installed as a systemd drop-in on BeerBot cut gscam_main from 40 % to 23 % CPU; relay change NOT RUN on the robot (needs an aarch64 build via the image). AmurCore picture with the new pipeline: to be confirmed by the operator.
+- beerbot_yocto: rc-agent unit sets `default_fps:=15.0`; beerbot-gscam2 unit carries the same pipeline.
