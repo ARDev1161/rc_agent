@@ -37,7 +37,7 @@ class Nav2LifecycleContract(unittest.TestCase):
         self.assertIn("lock(active_goal_mutex_)", closure)
         self.assertIn("generation != active_goal_generation_", closure)
         self.assertLess(closure.index("generation != active_goal_generation_"),
-                        closure.index("async_cancel_goal(handle)"))
+                        closure.index("async_cancel_goal(handle"))
 
     def test_rejected_goal_is_completed_as_unknown(self):
         body = method("goalResponseCallback", "template <typename T>\nvoid RobotNavigator::feedbackCallback")

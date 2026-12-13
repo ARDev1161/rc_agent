@@ -40,14 +40,16 @@ struct BaseControlEndpointProfile {
 // robot's locally configured ROS graph. This does not enable v2 teleop.
 inline BaseControlEndpointProfile loadBaseControlEndpointProfile(ConfigProcessor &config)
 {
-    return {
-        endpointOrDefault(config, "Amur.API.endpoints.odom_topic", "/odom"),
-        endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_topic", "/cmd_vel"),
-        endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_type", "twist"),
-        endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_frame", "base_link"),
-        endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_smoothed_topic", "/cmd_vel_smoothed"),
-        endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_nav_topic", "/cmd_vel_nav")
-    };
+    // Member by member, not "return {f(), f(), ...}": GCC < 13 (PR 66139)
+    // does not destroy the already built members when a later f() throws.
+    BaseControlEndpointProfile profile;
+    profile.odom_topic = endpointOrDefault(config, "Amur.API.endpoints.odom_topic", "/odom");
+    profile.cmd_vel_topic = endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_topic", "/cmd_vel");
+    profile.cmd_vel_type = endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_type", "twist");
+    profile.cmd_vel_frame = endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_frame", "base_link");
+    profile.cmd_vel_smoothed_topic = endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_smoothed_topic", "/cmd_vel_smoothed");
+    profile.cmd_vel_nav_topic = endpointOrDefault(config, "Amur.API.endpoints.cmd_vel_nav_topic", "/cmd_vel_nav");
+    return profile;
 }
 
 
@@ -64,13 +66,15 @@ struct Nav2EndpointProfile {
 
 inline Nav2EndpointProfile loadNav2EndpointProfile(ConfigProcessor &config)
 {
-    return {
-        endpointOrDefault(config, "Amur.API.endpoints.navigate_to_pose_action", "navigate_to_pose"),
-        endpointOrDefault(config, "Amur.API.endpoints.navigate_through_poses_action", "navigate_through_poses"),
-        endpointOrDefault(config, "Amur.API.endpoints.follow_waypoints_action", "follow_waypoints"),
-        endpointOrDefault(config, "Amur.API.endpoints.spin_action", "spin"),
-        endpointOrDefault(config, "Amur.API.endpoints.initial_pose_topic", "initialpose")
-    };
+    // Member by member, not "return {f(), f(), ...}": GCC < 13 (PR 66139)
+    // does not destroy the already built members when a later f() throws.
+    Nav2EndpointProfile profile;
+    profile.navigate_to_pose_action = endpointOrDefault(config, "Amur.API.endpoints.navigate_to_pose_action", "navigate_to_pose");
+    profile.navigate_through_poses_action = endpointOrDefault(config, "Amur.API.endpoints.navigate_through_poses_action", "navigate_through_poses");
+    profile.follow_waypoints_action = endpointOrDefault(config, "Amur.API.endpoints.follow_waypoints_action", "follow_waypoints");
+    profile.spin_action = endpointOrDefault(config, "Amur.API.endpoints.spin_action", "spin");
+    profile.initial_pose_topic = endpointOrDefault(config, "Amur.API.endpoints.initial_pose_topic", "initialpose");
+    return profile;
 }
 
 
@@ -85,12 +89,14 @@ struct MapEndpointProfile {
 
 inline MapEndpointProfile loadMapEndpointProfile(ConfigProcessor &config)
 {
-    return {
-        endpointOrDefault(config, "Amur.API.endpoints.map_topic", "/map"),
-        endpointOrDefault(config, "Amur.API.endpoints.zones_topic", "/mapannotator/rc_agent_zones"),
-        endpointOrDefault(config, "Amur.API.endpoints.tf_map_frame", "map"),
-        endpointOrDefault(config, "Amur.API.endpoints.tf_robot_frame", "base_link")
-    };
+    // Member by member, not "return {f(), f(), ...}": GCC < 13 (PR 66139)
+    // does not destroy the already built members when a later f() throws.
+    MapEndpointProfile profile;
+    profile.map_topic = endpointOrDefault(config, "Amur.API.endpoints.map_topic", "/map");
+    profile.zones_topic = endpointOrDefault(config, "Amur.API.endpoints.zones_topic", "/mapannotator/rc_agent_zones");
+    profile.tf_map_frame = endpointOrDefault(config, "Amur.API.endpoints.tf_map_frame", "map");
+    profile.tf_robot_frame = endpointOrDefault(config, "Amur.API.endpoints.tf_robot_frame", "base_link");
+    return profile;
 }
 
 #endif // RC_AGENT_ENDPOINT_BINDINGS_H
