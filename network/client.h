@@ -6,6 +6,7 @@
 #include <thread>
 #include <chrono>
 #include <mutex>
+#include <cstdint>
 #include <vector>
 #include <functional>
 #include <utility>
@@ -25,10 +26,16 @@ using namespace Robot;
  */
 class grpcClient
 {
-    /// Stub for making RPC calls.
-    std::unique_ptr<ClientOnRobot::Stub> stub_;
+    /// Stub for making RPC calls; replaced by retarget() (under stub_mutex_).
+    std::shared_ptr<ClientOnRobot::Stub> stub_;
+    /// Previous stubs stay alive: calls started on them may still be finishing.
+    std::vector<std::shared_ptr<ClientOnRobot::Stub>> retired_stubs_;
+    mutable std::mutex stub_mutex_;
     /// Shared pointer to the gRPC channel.
     std::shared_ptr<grpc::Channel> clientChannel;
+    /// Steady-clock time (ns) of the last successful DataStream exchange; 0 = none.
+    std::atomic<std::int64_t> last_exchange_ns_{0};
+    std::shared_ptr<ClientOnRobot::Stub> stub() const;
 
     /// Shared pointer to the Controls object to be updated from the server.
     std::shared_ptr<Controls> controls_;
@@ -159,6 +166,16 @@ class grpcClient
      * A stopped instance cannot restart: reconnect creates a new client.
      */
     void stopStream();
+
+    /**
+     * @brief Points the client at another operator (discovery found it on a new
+     * address). Running RPCs are cancelled; the streams reconnect through the
+     * new channel. The client, its mutexes and velocity hooks stay the same.
+     */
+    void retarget(std::shared_ptr<grpc::Channel> channel);
+
+    /// Time since the last successful DataStream exchange (max() if none yet).
+    std::chrono::steady_clock::duration sinceLastExchange() const;
 
     /**
      * @brief Returns a shared pointer to the client mutex.

@@ -125,7 +125,59 @@ void RobotNavigator::checkOwnedNavCommand()
     *sensors_->mutable_navcontrolstatus() = createNavCommandResponse(*this, last_command_);
 }
 
+void RobotNavigator::failActiveTask(std::uint64_t generation, const std::string &detail)
+{
+    if (generation != goal_generation_.load()) return;
+    {
+        std::lock_guard<std::mutex> lock(task_mutex_);
+        if (task_completed_) return;
+        task_completed_ = true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(result_mutex_);
+        result_code_ = rclcpp_action::ResultCode::UNKNOWN;
+        failure_detail_ = detail;
+    }
+    {
+        std::lock_guard<std::mutex> lock(active_goal_mutex_);
+        if (generation == active_goal_generation_) cancel_active_goal_ = {};
+    }
+    RCLCPP_ERROR(get_logger(), "Navigation task failed: %s", detail.c_str());
+}
+
+void RobotNavigator::checkGoalWatchdog()
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kServerLostTimeout = std::chrono::seconds(3);
+    constexpr auto kResponseTimeout = std::chrono::seconds(10);
+    if (isTaskComplete()) return;
+    const auto now = Clock::now();
+    std::uint64_t generation = 0;
+    std::string reason;
+    {
+        std::lock_guard<std::mutex> lock(active_goal_mutex_);
+        generation = active_goal_generation_;
+        if (generation == 0 || generation != goal_generation_.load()) return;
+        const bool ready = active_server_ready_ ? active_server_ready_() : true;
+        if (ready) {
+            server_missing_ = false;
+        } else if (!server_missing_) {
+            server_missing_ = true;
+            server_missing_since_ = now;
+        }
+        if (server_missing_ && now - server_missing_since_ > kServerLostTimeout)
+            reason = "Nav2 action server went away (Nav2 restarted?); the goal is lost";
+        else if (!goal_responded_ && now - goal_sent_time_ > kResponseTimeout)
+            reason = "Nav2 did not answer the goal";
+        else if (cancel_requested_ && cancel_time_ != Clock::time_point{} &&
+                 now - cancel_time_ > kResponseTimeout)
+            reason = "Nav2 did not finish the cancelled goal";
+    }
+    if (!reason.empty()) failActiveTask(generation, reason);
+}
+
 void RobotNavigator::checkNavCommand() {
+    checkGoalWatchdog();
     std::lock_guard<std::mutex> lock(grpc_mutex_);
     if (controls_) {
         checkOwnedNavCommand();
@@ -236,6 +288,7 @@ void RobotNavigator::cancelTask() {
         // Repeated operator requests must not send duplicate cancel RPCs.
         if (cancel_requested_) return;
         cancel_requested_ = true;
+        cancel_time_ = std::chrono::steady_clock::now();
         cancel = cancel_active_goal_;
     }
     // The goal may not have been accepted yet. goalResponseCallback will
@@ -297,6 +350,11 @@ void RobotNavigator::sendGoal(
         active_goal_generation_ = generation;
         cancel_requested_ = false;
         cancel_active_goal_ = {};
+        active_server_ready_ = [action_client] { return action_client->action_server_is_ready(); };
+        goal_responded_ = false;
+        goal_sent_time_ = std::chrono::steady_clock::now();
+        cancel_time_ = {};
+        server_missing_ = false;
     }
     {
         std::lock_guard<std::mutex> lock(feedback_data_mutex_);
@@ -328,6 +386,7 @@ void RobotNavigator::sendGoal(
             {
                 std::lock_guard<std::mutex> lock(active_goal_mutex_);
                 if (generation != active_goal_generation_) return;
+                goal_responded_ = true;
                 if (handle) {
                     cancel_active_goal_ = [this, generation, action_client, handle]() {
                         // A replacement may occur after the callback copies this
@@ -335,7 +394,18 @@ void RobotNavigator::sendGoal(
                         // Never cancel a superseded goal in that window.
                         std::lock_guard<std::mutex> lock(active_goal_mutex_);
                         if (generation != active_goal_generation_) return;
-                        action_client->async_cancel_goal(handle);
+                        // Nav2 restarted after accepting the goal: the new
+                        // server does not know it, and no result will come.
+                        action_client->async_cancel_goal(handle,
+                            [this, generation](action_msgs::srv::CancelGoal::Response::SharedPtr response) {
+                                using CancelResponse = action_msgs::srv::CancelGoal::Response;
+                                if (!response) return;
+                                if (response->return_code == CancelResponse::ERROR_UNKNOWN_GOAL_ID ||
+                                    response->return_code == CancelResponse::ERROR_GOAL_TERMINATED) {
+                                    failActiveTask(generation,
+                                        "Nav2 no longer knows the goal (Nav2 restarted?); cancelled locally");
+                                }
+                            });
                     };
                     if (cancel_requested_) cancel = cancel_active_goal_;
                 }

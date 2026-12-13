@@ -4,6 +4,7 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -142,8 +143,14 @@ class Arper
     std::atomic<bool> keepalive_{false};
     /// Announcement period while discovering
     std::chrono::milliseconds discoveryPeriod_{1000};
-    /// Announcement period in keepalive mode
-    std::chrono::milliseconds keepalivePeriod_{3000};
+    /// Announcement period in keepalive mode, ms (written by main, read by the sender)
+    std::atomic<long long> keepalivePeriodMs_{3000};
+    /// Sender and receiver threads; joined by stopArpingService()
+    std::thread sender_;
+    std::thread receiver_;
+    /// Wakes the sender from its announcement pause on stop
+    std::mutex wakeMutex_;
+    std::condition_variable wake_;
     /// Unicast announcement targets (host names or IPv4 addresses)
     std::vector<std::string> unicastHosts_;
     /// Guards unicastHosts_

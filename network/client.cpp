@@ -116,7 +116,7 @@ grpcClient::grpcClient(std::shared_ptr<grpc::Channel> channel,
                std::shared_ptr<Sensors> sensorsPtr,
                std::shared_ptr<map_service::GetMapResponse> mapPtr,
                bool tryConnectIfFailed)
-      : stub_(ClientOnRobot::NewStub(channel)),
+      : stub_(std::shared_ptr<ClientOnRobot::Stub>(ClientOnRobot::NewStub(channel))),
         retryConnect(tryConnectIfFailed),
         controls_(controlsPtr),
         sensors_(sensorsPtr),
@@ -126,6 +126,33 @@ grpcClient::grpcClient(std::shared_ptr<grpc::Channel> channel,
 {
     clientChannel = channel;
     std::cout << "Client started" << std::endl;
+}
+
+std::shared_ptr<ClientOnRobot::Stub> grpcClient::stub() const
+{
+    std::lock_guard<std::mutex> lock(stub_mutex_);
+    return stub_;
+}
+
+void grpcClient::retarget(std::shared_ptr<grpc::Channel> channel)
+{
+    {
+        std::lock_guard<std::mutex> lock(stub_mutex_);
+        retired_stubs_.push_back(stub_);
+        stub_ = std::shared_ptr<ClientOnRobot::Stub>(ClientOnRobot::NewStub(channel));
+        clientChannel = std::move(channel);
+    }
+    last_exchange_ns_ = 0;
+    // Not a stop: the retry loops reconnect through the new stub.
+    std::lock_guard<std::mutex> lock(muActiveContexts);
+    for (auto *context : activeContexts) context->TryCancel();
+}
+
+std::chrono::steady_clock::duration grpcClient::sinceLastExchange() const
+{
+    const auto last = last_exchange_ns_.load();
+    if (last == 0) return std::chrono::steady_clock::duration::max();
+    return std::chrono::steady_clock::now().time_since_epoch() - std::chrono::nanoseconds(last);
 }
 
 // Assembles the client's payload, sends it and presents the response back from the server.
@@ -150,7 +177,7 @@ grpc::Status grpcClient::DataExchange()
         auto unregister = [this](grpc::ClientContext &ctx) { unregisterStreamContext(ctx); };
         ActiveContextGuard<decltype(unregister)> context_guard{context, unregister};
         context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(3));
-        grpc::Status status = stub_->DataExchange(&context, snapshot, &reply);
+        grpc::Status status = stub()->DataExchange(&context, snapshot, &reply);
         if (stoppedStream.load()) {
             return grpc::Status(grpc::StatusCode::CANCELLED, "Client was stopped");
         }
@@ -238,7 +265,7 @@ grpc::Status grpcClient::DataStreamExchange()
         [this](grpc::ClientContext &context) { unregisterStreamContext(context); },
         [this](grpc::ClientContext &context) {
             auto stream = std::shared_ptr<grpc::ClientReaderWriter<Sensors, Controls>>(
-                stub_->DataStreamExchange(&context));
+                stub()->DataStreamExchange(&context));
             if (!stream) {
                 // Failed stream creation must invalidate the previous command
                 // snapshot just like EOF and reconnect do.
@@ -297,6 +324,8 @@ grpc::Status grpcClient::DataStreamExchange()
                 if (!stream.Read(&incoming)) {
                     break;
                 }
+                last_exchange_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    Clock::now().time_since_epoch()).count();
                 // Diagnostic/fixture streams can exchange telemetry, but
                 // only the primary stream may update the control snapshot.
                 if (!owner.owns_lock()) continue;
@@ -406,7 +435,7 @@ grpc::Status grpcClient::MapStream()
                 }
             }
             return std::shared_ptr<grpc::ClientReaderWriter<map_service::GetMapResponse, map_service::GetMapRequest>>(
-                stub_->MapStream(&context));
+                stub()->MapStream(&context));
         },
         [this](grpc::ClientReaderWriter<map_service::GetMapResponse, map_service::GetMapRequest> &stream, grpc::ClientContext &) {
             map_service::GetMapRequest request;
@@ -475,7 +504,7 @@ grpc::Status grpcClient::PoseStream()
                 }
             }
             return std::shared_ptr<grpc::ClientReaderWriter<map_service::PoseState, map_service::PoseRequest>>(
-                stub_->PoseStream(&context));
+                stub()->PoseStream(&context));
         },
         [this](grpc::ClientReaderWriter<map_service::PoseState, map_service::PoseRequest> &stream, grpc::ClientContext &) {
             map_service::PoseRequest request;
@@ -535,7 +564,7 @@ grpc::Status grpcClient::ZoneStream()
                 }
             }
             return std::shared_ptr<grpc::ClientReaderWriter<map_service::ZoneState, map_service::ZoneRequest>>(
-                stub_->ZoneStream(&context));
+                stub()->ZoneStream(&context));
         },
         [this](grpc::ClientReaderWriter<map_service::ZoneState, map_service::ZoneRequest> &stream, grpc::ClientContext &) {
             map_service::ZoneRequest request;

@@ -18,6 +18,7 @@
 #include <nav2_msgs/action/follow_waypoints.hpp>
 #include <nav2_msgs/action/spin.hpp>
 #include <lifecycle_msgs/srv/get_state.hpp>
+#include <action_msgs/srv/cancel_goal.hpp>
 #include <google/protobuf/util/message_differencer.h>
 #include "robot.pb.h"
 
@@ -203,6 +204,19 @@ private:
     std::uint64_t active_goal_generation_{0};
     bool cancel_requested_{false};                          ///< Cancellation before goal acceptance
     std::function<void()> cancel_active_goal_;              ///< Cancel only the accepted current goal
+    // Goal watchdog (all under active_goal_mutex_): Nav2 restarting loses the
+    // goal without a result, so rclcpp_action never completes it.
+    std::function<bool()> active_server_ready_;             ///< Is the current goal's action server present
+    bool goal_responded_{false};                            ///< Goal accepted or rejected
+    std::chrono::steady_clock::time_point goal_sent_time_{};
+    std::chrono::steady_clock::time_point cancel_time_{};
+    std::chrono::steady_clock::time_point server_missing_since_{};
+    bool server_missing_{false};
+    /// Completes the current task as a failure with an operator-facing reason
+    /// (only if it is still the current, unfinished goal).
+    void failActiveTask(std::uint64_t generation, const std::string &detail);
+    /// Fails a goal whose Nav2 server vanished or stopped answering.
+    void checkGoalWatchdog();
     bool task_completed_;                                   ///< Flag indicating if the current task is completed
     rclcpp_action::ResultCode result_code_;                 ///< Result code of the last navigation task
     rclcpp::Time last_feedback_time_;                       ///< Timestamp of the last feedback update
