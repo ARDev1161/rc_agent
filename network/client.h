@@ -28,8 +28,6 @@ class grpcClient
 {
     /// Stub for making RPC calls; replaced by retarget() (under stub_mutex_).
     std::shared_ptr<ClientOnRobot::Stub> stub_;
-    /// Previous stubs stay alive: calls started on them may still be finishing.
-    std::vector<std::shared_ptr<ClientOnRobot::Stub>> retired_stubs_;
     mutable std::mutex stub_mutex_;
     /// Shared pointer to the gRPC channel.
     std::shared_ptr<grpc::Channel> clientChannel;
