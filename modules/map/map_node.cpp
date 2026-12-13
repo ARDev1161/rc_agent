@@ -12,8 +12,7 @@ MapNode::MapNode(std::shared_ptr<GetMapResponse> mapPtr,
     : rclcpp::Node("map_node", options),
       proto_map_(mapPtr),
       grpc_mutex_(grpc_mutex),
-      tf_buffer_(this->get_clock()), // Initialize tf_buffer_ with node's clock
-      tf_listener_(tf_buffer_) // Initialize tf_listener_ using tf_buffer_
+      tf_buffer_(this->get_clock()) // Initialize tf_buffer_ with node's clock
 {
     map_tf_frame_ = this->declare_parameter<std::string>("map.tf_map_frame", "map");
     robot_tf_frame_ = this->declare_parameter<std::string>("map.tf_robot_frame", "base_link");
@@ -41,6 +40,8 @@ MapNode::MapNode(std::shared_ptr<GetMapResponse> mapPtr,
         std::chrono::milliseconds(tfUpdateDelayMs),
         std::bind(&MapNode::tfUpdateCallback, this)
     );
+    // Last: nothing below may throw (see tf_listener_ in map_node.h).
+    tf_listener_ = std::make_unique<tf2_ros::TransformListener>(tf_buffer_);
 
     RCLCPP_INFO(this->get_logger(), "MapNode subscribed to %s and %s",
                 mapTopicName.c_str(), zonesTopicName.c_str());

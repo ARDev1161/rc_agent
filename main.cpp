@@ -12,6 +12,11 @@
 #include <stdexcept>
 #include <optional>
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <csignal>
+#include <semaphore.h>
+#include <thread>
 
 #include "config/configprocessor.h"
 #include "config/endpoint_bindings.h"
@@ -215,10 +220,62 @@ private:
  * @param argv Argument vector.
  * @return int Exit status.
  */
+namespace {
+// SIGINT/SIGTERM are handled here instead of by rclcpp: rclcpp invalidates the
+// context in its handler, after which the zero velocity published when the
+// operator stream is revoked is silently dropped. Here the executor is
+// cancelled first, the network is stopped (lease revoked, zero published
+// while ROS still works), and only then is rclcpp shut down.
+std::atomic<bool> g_stop_requested{false};
+sem_t g_stop_semaphore;
+
+void onStopSignal(int)
+{
+  g_stop_requested = true;
+  sem_post(&g_stop_semaphore);  // async-signal-safe
+}
+
+void installStopHandlers()
+{
+  sem_init(&g_stop_semaphore, 0, 0);
+  struct sigaction action {};
+  action.sa_handler = onStopSignal;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGINT, &action, nullptr);
+  sigaction(SIGTERM, &action, nullptr);
+}
+} // namespace
+
+namespace {
+int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_out);
+} // namespace
+
+/**
+ * @brief Runs the agent; a fatal exception still stops the network threads.
+ */
 int main(int argc, char **argv)
 {
-  // Initialize ROS 2
-  rclcpp::init(argc, argv);
+  std::shared_ptr<NetworkController> network;
+  try {
+    return runAgent(argc, argv, network);
+  } catch (const std::exception &error) {
+    std::cerr << "rc_agent: fatal: " << error.what() << std::endl;
+  } catch (...) {
+    std::cerr << "rc_agent: fatal: unknown exception" << std::endl;
+  }
+  // Revoke the operator stream and join the gRPC/discovery threads instead of
+  // std::terminate leaving them running.
+  if (network) network->shutdown();
+  if (rclcpp::ok()) rclcpp::shutdown();
+  return EXIT_FAILURE;
+}
+
+namespace {
+int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_out)
+{
+  // Initialize ROS 2 without its signal handlers (see onStopSignal).
+  rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  installStopHandlers();
   if (!rclcpp::ok()) {
     std::cerr << "ROS2 initialization failed!" << std::endl;
     return 1;
@@ -275,6 +332,7 @@ int main(int argc, char **argv)
     return EXIT_FAILURE;
   }
   auto network = std::make_shared<NetworkController>(controlsPtr, sensorsPtr, mapPtr, credentials);
+  network_out = network;
   if (!tls_configured) {
     // No robot certificates: the robot is configured for plaintext. The
     // operator may still drive and navigate it, but the robot is announced
@@ -309,8 +367,11 @@ int main(int argc, char **argv)
 
   // Wait until the client successfully connects to the server
   while(true){
-    if (!rclcpp::ok())
+    if (!rclcpp::ok() || g_stop_requested) {
+      network->shutdown();
+      rclcpp::shutdown();
       return 0;
+    }
 
     const int result = configured_operator.empty() ? network->runClient() : network->runClient(configured_operator);
     if(result == 0){
@@ -426,11 +487,41 @@ int main(int argc, char **argv)
   }
   executor.add_node(navigatorNode);
 
+  // A stop signal cancels the executor; the thread is also released below
+  // when spin() returns for another reason.
+  // cancel() before spin() has started is lost, so repeat it until spin()
+  // has returned.
+  std::atomic<bool> spin_done{false};
+  std::thread stop_watcher([&executor, &spin_done] {
+    while (sem_wait(&g_stop_semaphore) != 0 && errno == EINTR) {}
+    while (!spin_done) {
+      executor.cancel();
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  });
+
+  auto release_watcher = [&] {
+    spin_done = true;
+    if (!g_stop_requested) sem_post(&g_stop_semaphore);
+    stop_watcher.join();
+  };
   // Spin the executor to keep the nodes running
-  executor.spin();
+  try {
+    executor.spin();
+  } catch (...) {
+    release_watcher();  // a joinable std::thread would terminate on unwind
+    throw;
+  }
+  release_watcher();
+
+  // Stop the gRPC streams and discovery while ROS still works: revoking the
+  // operator lease publishes a zero velocity. Then join their threads, so none
+  // touches the nodes or protobufs destroyed when main returns.
+  network->shutdown();
 
   // Shutdown the ROS 2 environment
   rclcpp::shutdown();
 
   return 0;
 }
+} // namespace

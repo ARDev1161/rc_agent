@@ -89,7 +89,7 @@ void Arper::setUnicastHosts(std::vector<std::string> hosts)
 void Arper::setKeepalive(bool keepalive, std::chrono::milliseconds period)
 {
     if (period.count() > 0)
-        keepalivePeriod_ = period;
+        keepalivePeriodMs_ = period.count();
     keepalive_ = keepalive;
 }
 
@@ -180,18 +180,20 @@ int Arper::startArpingService()
     started = true;
 
     // Announce every second while discovering, every keepalivePeriod_ once connected.
-    std::thread BCastSender([this]()
+    sender_ = std::thread([this]()
     {
         while (started) {
             sendBroadcastMsg(arpMessage);
-            std::this_thread::sleep_for(keepalive_ ? keepalivePeriod_ : discoveryPeriod_);
+            const auto pause = keepalive_
+                ? std::chrono::milliseconds(keepalivePeriodMs_.load()) : discoveryPeriod_;
+            std::unique_lock<std::mutex> lock(wakeMutex_);
+            wake_.wait_for(lock, pause, [this] { return !started; });
         }
     });
-    BCastSender.detach();
 
 
     // Thread to receive responses from the server
-    std::thread AnswerReciever([this]()
+    receiver_ = std::thread([this]()
     {
         // Wait for ARP messages while service is active
         while (started) {
@@ -206,9 +208,9 @@ int Arper::startArpingService()
                 if (started) perror("Failed to receive message");
                 continue;
             }
-            // Already connected: the operator answers every keepalive announcement.
-            if (keepalive_)
-                continue;
+            // Replies keep coming while connected (the operator answers every
+            // keepalive announcement): the observer uses them to follow an
+            // operator that came back on another address.
 
             // Process the operator reply "OK:<grpc port>"
             std::string message(buffer, static_cast<size_t>(recvlen));
@@ -231,24 +233,30 @@ int Arper::startArpingService()
             }
         }
     });
-    AnswerReciever.detach();
 
     return 0;
 }
 
 void Arper::stopArpingService()
 {
-    started = false;
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        started = false;
+    }
+    wake_.notify_all();
+    // shutdown() wakes the receiver blocked in recvfrom(). The sockets are
+    // closed only after both threads are joined: a closed descriptor number
+    // can be reused by another socket while a thread still uses it.
+    if (recv_sockfd != -1)
+        shutdown(recv_sockfd, SHUT_RDWR);
+    if (sender_.joinable()) sender_.join();
+    if (receiver_.joinable()) receiver_.join();
 
-    // Close broadcast socket
     if (bcast_sockfd != -1) {
         close(bcast_sockfd);
         bcast_sockfd = -1;
     }
-
-    // Close receive socket; shutdown() wakes the receiver blocked in recvfrom()
     if (recv_sockfd != -1) {
-        shutdown(recv_sockfd, SHUT_RDWR);
         close(recv_sockfd);
         recv_sockfd = -1;
     }

@@ -25,23 +25,30 @@ public:
 
   void updateSource(const std::string &topic)
   {
-    if (topic.empty() || topic == source_topic_) {
-      return;
+    {
+      std::lock_guard<std::mutex> lock(warn_mutex_);
+      if (topic.empty() || topic == source_topic_) {
+        return;
+      }
     }
     if (topic == output_topic_) {
       RCLCPP_WARN(get_logger(), "Ignoring relay source %s (matches output topic)",
                   topic.c_str());
       return;
     }
-    source_topic_ = topic;
-    warned_for_source_ = false;
+    {
+      // warnConversion() reads both from the subscription callback thread.
+      std::lock_guard<std::mutex> lock(warn_mutex_);
+      source_topic_ = topic;
+      warned_for_source_ = false;
+    }
     {
       std::lock_guard<std::mutex> lock(format_mutex_);
       have_last_frame_ = false;
     }
     subscription_.reset();
     subscription_ = create_subscription<sensor_msgs::msg::Image>(
-      source_topic_,
+      topic,
       rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::Image::SharedPtr msg) {
         // Drop frames the encoder would drop anyway before the rgb8
@@ -59,7 +66,7 @@ public:
         publisher_->publish(out);
       });
     RCLCPP_INFO(get_logger(), "Relaying video source %s -> %s",
-                source_topic_.c_str(), output_topic_.c_str());
+                topic.c_str(), output_topic_.c_str());
   }
 
   void updateTargetFormat(int width, int height, const std::string &encoding)

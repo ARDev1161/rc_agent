@@ -110,8 +110,10 @@ private:
     // TF2 members:
     /// Buffer for TF2 transforms
     tf2_ros::Buffer tf_buffer_;
-    /// Listener for TF2, using tf_buffer_
-    tf2_ros::TransformListener tf_listener_;
+    /// Listener for TF2, using tf_buffer_. Created after the parameters are
+    /// validated: it starts its own executor thread, and destroying it right
+    /// after construction (a throwing constructor) can hang in join().
+    std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
     /// Timer for triggering TF updates
     rclcpp::TimerBase::SharedPtr timer_;
 };

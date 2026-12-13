@@ -1,7 +1,10 @@
 #ifndef NETWORKCONTROLLER_H
 #define NETWORKCONTROLLER_H
 
+#include <atomic>
 #include <chrono>
+#include <mutex>
+#include <vector>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -60,30 +63,40 @@ private:
     /// Shared pointer to a protobuf GetMapResponse object for map data.
     std::shared_ptr<map_service::GetMapResponse> map_;
 
+    /// Protects clientStatus, connection_state_ and lastConnectedIP (written
+    /// by the stream threads, read by ROS nodes).
+    mutable std::mutex state_mutex_;
     /// Status returned by the gRPC client.
     grpc::Status clientStatus;
 
     /// Flag indicating whether a connection is established.
-    bool connected = false;
+    std::atomic<bool> connected{false};
+
+    /// Map/pose/zone/data stream threads; joined by shutdown().
+    std::vector<std::thread> client_threads_;
+    /// Running server of runServer(); shut down by shutdown().
+    std::unique_ptr<grpc::Server> server_;
 
     /// Shared pointer to Arper service instance.
     std::shared_ptr<Arper> arpService;
 
-    /// gRPC server builder.
-    grpc::ServerBuilder builder;
     /// gRPC server service instance.
     grpcServer service;
     /// Shared pointer to gRPC client instance.
     std::shared_ptr<grpcClient> clientPtr;
     std::shared_ptr<grpc::ChannelCredentials> channel_credentials_;
 
-    /// List of pointers to control machines.
-    std::vector<ControlMachine*> controlMachineAddresses;
-    /// List of verified control machines.
-    std::vector<ControlMachine*> verified;
+    /// Discovered control machines: filled by the Arper receiver thread,
+    /// consumed by runClient() on the main thread.
+    std::mutex machines_mutex_;
+    std::vector<std::unique_ptr<ControlMachine>> controlMachineAddresses;
 
     /// Last connected IP address.
     std::string lastConnectedIP;
+    /// "host:port" the client currently talks to (under state_mutex_).
+    std::string current_target_;
+    /// Channel to an operator, with backoff and keepalive arguments.
+    std::shared_ptr<grpc::Channel> makeChannel(const std::string &address) const;
 
     /// Current connection state.
     ConnectionState connection_state_{ConnectionState::Discovering};
@@ -95,6 +108,8 @@ private:
 
     /// Guard to avoid spawning multiple clients in parallel.
     bool client_started_{false};
+    /// clientPtr is set and its threads run (read by the Arper thread).
+    std::atomic<bool> client_ready_{false};
 
     void setConnectionState(ConnectionState state);
 public:
@@ -116,6 +131,18 @@ public:
      * call before startArpingService() and runClient().
      */
     void setInsecureControl(bool insecure) { insecure_control_ = insecure; }
+
+    /// Stops and joins everything shutdown() owns.
+    ~NetworkController() override;
+
+    /**
+     * @brief Stops discovery and the gRPC streams and joins their threads.
+     *
+     * Stopping the client revokes the velocity lease, which publishes a zero
+     * velocity: call it while the ROS context is still valid (before
+     * rclcpp::shutdown()). Idempotent.
+     */
+    void shutdown();
 
 
     /**
