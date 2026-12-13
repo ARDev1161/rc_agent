@@ -2,7 +2,7 @@ name: RC API v2 contracts
 
 on:
   push:
-    branches: [feat/rc-api-v2]
+    branches: [dev]
     paths:
       - "**/*.cpp"
       - "**/*.py"
@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ARDev1161/AmurCore
-          ref: feat/rc-api-v2
+          ref: dev
           path: contract-peer
           persist-credentials: false
       - name: Check mirrored protocol files
@@ -247,7 +247,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ARDev1161/AmurCore
-          ref: feat/rc-api-v2
+          ref: dev
           path: peer
           persist-credentials: false
       - name: Install C++ gRPC toolchain

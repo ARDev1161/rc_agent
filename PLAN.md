@@ -2,7 +2,7 @@
 
 > **Source of truth for all AI contributors.** Read this plan and `AGENTS.md` before making changes. Update status and handoff notes in the *same commit* as functional work. Do not claim a phase complete without passing its acceptance checks.
 >
-> Coordinated branches: [AmurCore](https://github.com/ARDev1161/AmurCore/tree/feat/rc-api-v2) · [rc_agent](https://github.com/ARDev1161/rc_agent/tree/feat/rc-api-v2) · [robot_orchestrator](https://github.com/ARDev1161/robot_orchestrator/tree/feat/rc-api-v2) · [ros2_rknn_llm](https://github.com/ARDev1161/ros2_rknn_llm/tree/feat/rc-api-v2). The canonical architectural decisions are in [AmurCore/PLAN.md](https://github.com/ARDev1161/AmurCore/blob/feat/rc-api-v2/PLAN.md); each repository keeps a locally actionable copy of the plan.
+> Coordinated branches: [AmurCore](https://github.com/ARDev1161/AmurCore/tree/dev) · [rc_agent](https://github.com/ARDev1161/rc_agent/tree/dev) · [robot_orchestrator](https://github.com/ARDev1161/robot_orchestrator/tree/feat/rc-api-v2) · [ros2_rknn_llm](https://github.com/ARDev1161/ros2_rknn_llm/tree/feat/rc-api-v2). The canonical architectural decisions are in [AmurCore/PLAN.md](https://github.com/ARDev1161/AmurCore/blob/dev/PLAN.md); each repository keeps a locally actionable copy of the plan.
 
 ## Active owner-approved base prototype — 2026-11-27
 
@@ -1755,3 +1755,6 @@ New headless integration tests complement the earlier protobuf-only and full-bui
 - ros2-humble-build peer pin moved 6f16b64 -> AmurCore 3cf62e8 (6f16b64 lacked navigation `detail`, so the proto cmp failed since 8299115).
 - Source-text guards updated for the new design: runServer owns its server (no detached thread), shutdown() revokes the stream before stopping discovery and joins threads; cancel closure checks the generation before `async_cancel_goal(handle, ...)`.
 - Local container run of the exact job: build OK, 9/9 tests (incl. v2_peer_dds_smoke) pass under ASan+LSan.
+
+## Handoff — 2026-12-13, development moves to dev
+- feat/rc-api-v2 was fast-forward merged into dev in both AmurCore and rc_agent (AmurCore af5c425, rc_agent ce0c4aa, CI green including the ASan jobs) and is removed. Work on dev; CI runs on pushes to dev and on PRs; the peer checkouts in CI use the other repository's dev. The old API stays on master. Older handoffs above that say "feat/rc-api-v2" refer to what is now dev.
