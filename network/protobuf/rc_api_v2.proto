@@ -155,6 +155,16 @@ message ChatMessage {
   string audio_mime_type = 7;
 }
 
+// Operator text the robot speaks with its TTS (capability "speech.tts").
+// Level-triggered like the other Controls fields: the robot acts once per new
+// request_id. stop = true silences the robot and drops queued phrases; text is
+// then ignored. Repeating is done by the operator sending new request ids.
+message SpeechRequest {
+  string request_id = 1;
+  string text = 2;       // UTF-8 phrase, spoken as is.
+  bool stop = 3;
+}
+
 // Future operation dispatch is through configured, allowlisted agent endpoints.
 message ActionParameter {
   string name = 1;

@@ -22,6 +22,7 @@
 #include "config/endpoint_bindings.h"
 #include "network/networkcontroller.h"
 #include "modules/battery/battery_state_node.h"
+#include "modules/speech/speech_bridge_node.h"
 #include "modules/video/stream_pipeline_receiver.h"
 #include "modules/video/video_control_node.h"
 #include "modules/map/map_node.h"
@@ -397,6 +398,16 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
     batteryStateNode = std::make_shared<BatteryStateNode>(
       sensorsPtr, network->getClientInstance()->getMutex(), battery_topic);
   }
+  // Operator speech (capability "speech.tts") is optional too: both topics set
+  // in libconfig enable the gateway to the robot TTS node.
+  std::shared_ptr<SpeechBridgeNode> speechBridgeNode;
+  std::string speech_say_topic, speech_stop_topic;
+  if (battery_config.searchString("Amur.API.speech_say_topic", speech_say_topic) == EXIT_SUCCESS &&
+      battery_config.searchString("Amur.API.speech_stop_topic", speech_stop_topic) == EXIT_SUCCESS &&
+      !speech_say_topic.empty() && !speech_stop_topic.empty()) {
+    speechBridgeNode = std::make_shared<SpeechBridgeNode>(
+      controlsPtr, network->getClientInstance()->getMutex(), speech_say_topic, speech_stop_topic);
+  }
   // Robot-specific ROS2 bindings live in libconfig; ROS2 parameters remain
   // independently usable for runtime tuning. The defaults preserve dev wiring.
   const auto map_profile = loadMapEndpointProfile(endpoint_config);
@@ -480,6 +491,9 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
   executor.add_node(videoControlNode);
   if (batteryStateNode) {
     executor.add_node(batteryStateNode);
+  }
+  if (speechBridgeNode) {
+    executor.add_node(speechBridgeNode);
   }
   executor.add_node(mapNode);
   if (baseControlNode) {
