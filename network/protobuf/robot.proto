@@ -39,6 +39,8 @@ message Controls{
      .rc.api.v2.VelocityCommand velocity_command = 9;
      // Hold while requesting manual control; release to rearm after expiry.
      bool request_velocity_lease = 10;
+     // Operator phrase for the robot TTS, or a stop; new request_id = new action.
+     .rc.api.v2.SpeechRequest speech = 11;
 }
 
 message Sensors{
