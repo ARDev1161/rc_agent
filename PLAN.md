@@ -1758,3 +1758,7 @@ New headless integration tests complement the earlier protobuf-only and full-bui
 
 ## Handoff — 2026-12-13, development moves to dev
 - feat/rc-api-v2 was fast-forward merged into dev in both AmurCore and rc_agent (AmurCore af5c425, rc_agent ce0c4aa, CI green including the ASan jobs) and is removed. Work on dev; CI runs on pushes to dev and on PRs; the peer checkouts in CI use the other repository's dev. The old API stays on master. Older handoffs above that say "feat/rc-api-v2" refer to what is now dev.
+
+## 2026-12-22 — Rename tracked zones from the operator map
+Controls.zone_rename (field 12) carries the robot ID, request ID, stable zone ID, expected name and new name. AmurCore waits for the returned zone snapshot. rc_agent forwards accepted requests to the zones topic plus /rename. mapannotator saves the label without changing PDDL IDs.
+Verified matching protobuf descriptors on dev. The speech-branch trial passed the Qt nav UI test and six operator renames were confirmed in the robot snapshot and ROS output. Repeat the full test on the dev-based builds after integrating all three PRs. Local loopback gRPC could not bind in the sandbox.

@@ -47,6 +47,29 @@ MapNode::MapNode(std::shared_ptr<GetMapResponse> mapPtr,
                 mapTopicName.c_str(), zonesTopicName.c_str());
 }
 
+void MapNode::enableZoneRename(std::shared_ptr<Robot::Controls> controls,
+                               std::shared_ptr<std::mutex> lock, const std::string &topic)
+{
+    rename_pub_ = create_publisher<std_msgs::msg::String>(topic + "/rename", 10);
+    rename_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this, controls, lock]() {
+        Robot::ZoneRename r;
+        {
+            std::lock_guard<std::mutex> guard(*lock);
+            if (!controls->has_zone_rename()) return;
+            r = controls->zone_rename();
+        }
+        if (r.request_id().empty() || last_rename_ == r.request_id() || !r.zone_id() ||
+            r.name().empty() || r.name().size() > 128 || r.expected_name().size() > 512 ||
+            r.name().find_first_of("\r\n") != std::string::npos ||
+            r.expected_name().find_first_of("\r\n") != std::string::npos) return;
+        if (!rename_pub_->get_subscription_count()) return;
+        std_msgs::msg::String msg;
+        msg.data = std::to_string(r.zone_id()) + "\n" + r.expected_name() + "\n" + r.name();
+        rename_pub_->publish(msg);
+        last_rename_ = r.request_id();
+    });
+}
+
 void MapNode::map_callback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
 {
     RCLCPP_DEBUG(this->get_logger(), "MapHandler received new map data");
