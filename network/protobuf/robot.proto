@@ -12,6 +12,14 @@ import "credentials.proto";
 import "video.proto";
 import "rc_api_v2.proto";
 
+message ZoneRename {
+     string request_id = 1;
+     string robot_id = 2;
+     uint64 zone_id = 3;
+     string expected_name = 4;
+     string name = 5;
+}
+
 message Controls{
      message Light{
           uint32 ledLeftPower = 1; // 0 to 255, dutycycle
@@ -39,6 +47,7 @@ message Controls{
      .rc.api.v2.VelocityCommand velocity_command = 9;
      // Hold while requesting manual control; release to rearm after expiry.
      bool request_velocity_lease = 10;
+     ZoneRename zone_rename = 12;
 }
 
 message Sensors{

@@ -430,6 +430,7 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
   auto mapNode = std::make_shared<MapNode>(mapPtr, map_profile.map_topic,
                                            map_profile.zones_topic,
                                            network->getClientInstance()->getMapMutex(), map_options);
+  mapNode->enableZoneRename(controlsPtr, network->getClientInstance()->getMutex(), map_profile.zones_topic);
   std::shared_ptr<BaseControlNode> baseControlNode;
   if (base_info) {
     baseControlNode = std::make_shared<BaseControlNode>(
