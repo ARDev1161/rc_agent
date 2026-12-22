@@ -3,140 +3,95 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/twist.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <memory>
+#include <chrono>
 #include <mutex>
+#include <vector>
 #include "robot.grpc.pb.h"
+#include "../../network/v2_velocity_gate.h"
 
-/**
- * @brief Structure representing base velocities.
- *
- * This structure holds linear and angular velocities.
- */
-struct BaseVel {
-    double linear;
-    double angular;
-};
+class VelocityWatchdogTestPeer;
 
-/**
- * @brief Converts a BaseControl protobuf message to a BaseVel structure.
- *
- * This function extracts the linear and angular velocities from the protobuf
- * BaseControl message and returns them in a BaseVel structure.
- *
- * @param base_control_msg A reference to a BaseControl protobuf message.
- * @return BaseVel The converted velocities.
- */
-static BaseVel protoToBaseVel(const Base::BaseControl& base_control_msg) {
-    return {base_control_msg.linearvelocity(), base_control_msg.angularvelocity()};
-}
-
-/**
- * @brief Node class for controlling the base.
- *
- * The BaseControlNode subscribes to odometry messages, publishes velocity commands,
- * and monitors the current control status based on odometry feedback and updates
- * from a BaseControl protobuf message.
- */
 class BaseControlNode : public rclcpp::Node {
 public:
-    /**
-     * @brief Enumeration of possible control statuses.
-     */
     enum class ControlStatus {
-        RUNNING,    ///< The base is moving
-        IDLE,       ///< The base is idle
-        STOPPED,    ///< The base has stopped
-        READY_OK    ///< The base is ready and in good state
+        RUNNING,
+        IDLE,
+        STOPPED,
+        READY_OK
     };
 
-    /**
-     * @brief Constructor for BaseControlNode.
-     *
-     * Initializes the node with the name "basecontrol_monitor" and sets up subscriptions,
-     * publishers, and a timer to periodically check for updates in the BaseControl protobuf message.
-     *
-     * @param baseControlMsg Pointer to a BaseControl protobuf message used for monitoring commands.
-     */
-    explicit BaseControlNode(Base::BaseControl *baseControlMsg);
+    explicit BaseControlNode(Base::BaseControl *baseControlMsg, std::mutex &grpcMutex,
+                             const rclcpp::NodeOptions &options = rclcpp::NodeOptions(),
+                             const rc::api::v2::BaseInfo *profile = nullptr,
+                             std::shared_ptr<Robot::Sensors> sensors = nullptr);
     ~BaseControlNode();
 
-    /**
-     * @brief Publishes a Twist message to a specified topic.
-     *
-     * Depending on the provided topic name, the function publishes the twist_msg to one of the
-     * available publishers.
-     *
-     * @param twist_msg The Twist message to be published.
-     * @param topic The topic name to which the message should be published.
-     */
     void publishToBaseControlNode(const geometry_msgs::msg::Twist& twist_msg,
                                   const std::string& topic);
 
-    /**
-     * @brief Retrieves the current control status.
-     *
-     * The control status is determined based on odometry feedback and internal state.
-     *
-     * @return ControlStatus The current status of the base control.
-     */
     ControlStatus getBaseControlStatus();
-    
+
+    // Internal callbacks for the authenticated transport only. Not ROS endpoints.
+    bool grantVelocityLease(const std::string &session, const std::string &lease,
+                            std::chrono::milliseconds duration);
+    bool renewVelocityLease(const std::string &session, const std::string &lease,
+                            std::chrono::milliseconds duration);
+    bool applyVelocityCommand(const rc::api::v2::VelocityCommand &command);
+    void revokeVelocityLease();
+
 private:
+    friend class VelocityWatchdogTestPeer; // DDS fixture, not a production grant API
     class ControlStateMachine;
 
-    /**
-     * @brief Callback function for odometry messages.
-     *
-     * This function is called whenever a new odometry message is received. It updates the
-     * actual linear and angular velocities and adjusts the control status accordingly.
-     *
-     * @param msg Shared pointer to a nav_msgs::msg::Odometry message.
-     */
     void odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void checkVelocityWatchdog();
+    void clearStaleOdometry();
+    // Called only after the transport authenticates a session and grants a lease.
+    // Never expose this method through a generic ROS command topic.
+    bool publishLeasedVelocity(const rc::api::v2::Velocity& velocity,
+                               const std::string& session, const std::string& lease,
+                               bool deadman);
 
-    /**
-     * @brief Checks for updates in the BaseControl protobuf message.
-     *
-     * This function compares the current velocities from the protobuf message with the
-     * last published values. If significant changes are detected, it publishes a new Twist message.
-     */
-    void checkBaseControlUpdates();
-
-    /// Subscription to odometry messages
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
 
-    /// Publisher for Twist messages to the "cmd_vel" topic
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
-    /// Publisher for Twist messages to the "cmd_vel_smoothed" topic
+    rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_stamped_pub_;
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_smoothed_pub_;
-    /// Publisher for Twist messages to the "cmd_vel_unsafety" topic
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_unsafety_pub_;
 
-    /// Timer for periodically calling checkBaseControlUpdates()
-    rclcpp::TimerBase::SharedPtr update_timer_;
 
-    double speedCoeff = 0.075;
+    std::string cmd_vel_topic_;
+    std::string cmd_vel_msg_type_;
+    std::string cmd_vel_frame_id_;
+    std::vector<std::string> velocity_axes_; // Trusted local robot descriptor
+    rc::api::v2::BaseInfo base_info_; // Immutable copy of the advertised local profile
 
-    double last_cmd_linear_ = 0.0;      ///< Last published linear velocity
-    double last_cmd_angular_ = 0.0;     ///< Last published angular velocity
-    double actual_linear_vel_ = 0.0;    ///< Actual linear velocity from odometry
-    double actual_angular_vel_ = 0.0;   ///< Actual angular velocity from odometry
+    double actual_linear_vel_ = 0.0;
+    double actual_angular_vel_ = 0.0;
 
-    /// Pointer to the BaseControl protobuf message used for monitoring control commands.
     Base::BaseControl* baseControlProtoMsg_;
+    std::mutex &grpc_mutex_;
+    std::shared_ptr<Robot::Sensors> sensors_;
+    std::chrono::steady_clock::time_point last_odom_received_{};
+    std::chrono::milliseconds odom_stale_timeout_{1000};
+    rclcpp::TimerBase::SharedPtr odom_freshness_timer_;
 
-    /// State machine encapsulating status transitions based on odometry
     std::unique_ptr<ControlStateMachine> state_machine_;
 
-    /// Current control status
     ControlStatus current_status_ = ControlStatus::READY_OK;
-
-    /// Mutex for protecting access to the control status
     std::mutex status_mutex_;
 
-    /// Timestamp of the last command received
     rclcpp::Time last_cmd_time_;
+
+    // Dormant until an authenticated v2 transport explicitly grants a lease.
+    rc::api::v2::VelocityGate velocity_gate_;
+    // Serialize guarded motion and watchdog/emergency zero DDS publication.
+    std::mutex velocity_publish_mutex_;
+    rclcpp::TimerBase::SharedPtr velocity_watchdog_timer_;
+
 };
 
 #endif // BASE_CONTROL_HPP

@@ -1,9 +1,15 @@
 #ifndef GCLIENT_H
 #define GCLIENT_H
 
+#include <atomic>
 #include <iostream>
 #include <thread>
 #include <chrono>
+#include <mutex>
+#include <cstdint>
+#include <vector>
+#include <functional>
+#include <utility>
 
 #include <grpcpp/grpcpp.h>
 
@@ -20,10 +26,14 @@ using namespace Robot;
  */
 class grpcClient
 {
-    /// Stub for making RPC calls.
-    std::unique_ptr<ClientOnRobot::Stub> stub_;
+    /// Stub for making RPC calls; replaced by retarget() (under stub_mutex_).
+    std::shared_ptr<ClientOnRobot::Stub> stub_;
+    mutable std::mutex stub_mutex_;
     /// Shared pointer to the gRPC channel.
     std::shared_ptr<grpc::Channel> clientChannel;
+    /// Steady-clock time (ns) of the last successful DataStream exchange; 0 = none.
+    std::atomic<std::int64_t> last_exchange_ns_{0};
+    std::shared_ptr<ClientOnRobot::Stub> stub() const;
 
     /// Shared pointer to the Controls object to be updated from the server.
     std::shared_ptr<Controls> controls_;
@@ -33,18 +43,57 @@ class grpcClient
     std::shared_ptr<map_service::GetMapResponse> map_;
 
     /// Flag indicating whether the streaming has been stopped.
-    bool stoppedStream = true;
+    // A stopped instance never restarts; reconnect constructs a new client.
+    std::atomic<bool> stoppedStream{false};
+    std::mutex muActiveContexts;
+    std::vector<grpc::ClientContext*> activeContexts;
+    bool registerStreamContext(grpc::ClientContext &context);
+    void unregisterStreamContext(grpc::ClientContext &context);
+    /// Plaintext operator stream is trusted for navigation and velocity
+    /// (robot without TLS certificates). Off: only mutual TLS peers are.
+    std::atomic<bool> insecure_control_{false};
+    bool trustedOperator(grpc::ClientContext &context) const;
     /// Flag to indicate whether to retry connection if it fails.
     bool retryConnect;
     /// Delay (in milliseconds) between connection retry attempts.
     int retryDelayMilliseconds = 1000;
 
     /// Mutex to protect client data.
-    std::mutex muClient;
+    std::shared_ptr<std::mutex> muClient;
     /// Mutex to protect map data.
-    std::mutex muMap;
+    std::shared_ptr<std::mutex> muMap;
+
+    // Only the single owning authenticated DataStreamExchange may invoke these.
+    std::mutex velocity_stream_mutex_;
+    std::mutex velocity_hooks_mutex_;
+    std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> grant_velocity_;
+    std::function<bool(const rc::api::v2::VelocityCommand&)> apply_velocity_;
+    std::function<void()> revoke_velocity_;
+    std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> renew_velocity_;
 
  public:
+    void setInsecureControl(bool insecure) { insecure_control_ = insecure; }
+
+    void setVelocityCallbacks(
+        std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> grant,
+        std::function<bool(const rc::api::v2::VelocityCommand&)> apply,
+        std::function<void()> revoke)
+    {
+        std::lock_guard<std::mutex> lock(velocity_hooks_mutex_);
+        grant_velocity_ = std::move(grant);
+        apply_velocity_ = std::move(apply);
+        revoke_velocity_ = std::move(revoke);
+    }
+
+    /// Optional: lets a continuously held deadman extend the current lease (see client.cpp).
+    /// Without it a lease expires after its fixed duration and needs a release + new press.
+    void setVelocityLeaseRenewal(
+        std::function<bool(const std::string&, const std::string&, std::chrono::milliseconds)> renew)
+    {
+        std::lock_guard<std::mutex> lock(velocity_hooks_mutex_);
+        renew_velocity_ = std::move(renew);
+    }
+
     /**
      * @brief Constructs a new grpcClient object.
      *
@@ -110,23 +159,35 @@ class grpcClient
     /**
      * @brief Stops the current data stream.
      *
-     * Sets the stoppedStream flag to true, indicating that streaming should cease.
+     * Cancels in-flight stream contexts (including blocked Read/Write).
+     * This is transport cancellation, NOT a robot velocity safety watchdog.
+     * A stopped instance cannot restart: reconnect creates a new client.
      */
     void stopStream();
 
     /**
-     * @brief Returns a reference to the client mutex.
-     *
-     * @return std::mutex& Reference to the mutex protecting client data.
+     * @brief Points the client at another operator (discovery found it on a new
+     * address). Running RPCs are cancelled; the streams reconnect through the
+     * new channel. The client, its mutexes and velocity hooks stay the same.
      */
-    std::mutex& getMutex() { return muClient; }
+    void retarget(std::shared_ptr<grpc::Channel> channel);
+
+    /// Time since the last successful DataStream exchange (max() if none yet).
+    std::chrono::steady_clock::duration sinceLastExchange() const;
 
     /**
-     * @brief Returns a reference to the map mutex.
+     * @brief Returns a shared pointer to the client mutex.
      *
-     * @return std::mutex& Reference to the mutex protecting map data.
+     * @return std::shared_ptr<std::mutex> Shared pointer to the mutex protecting client data.
      */
-    std::mutex& getMapMutex() { return muMap; }
+    std::shared_ptr<std::mutex> getMutex() { return muClient; }
+
+    /**
+     * @brief Returns a shared pointer to the map mutex.
+     *
+     * @return std::shared_ptr<std::mutex> Shared pointer to the mutex protecting map data.
+     */
+    std::shared_ptr<std::mutex> getMapMutex() { return muMap; }
 };
 
 #endif // GCLIENT_H
