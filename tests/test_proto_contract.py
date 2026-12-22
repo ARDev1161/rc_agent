@@ -19,7 +19,7 @@ class LegacyWireContract(unittest.TestCase):
             "cameraServos": 1, "wheelMotors": 2, "handMotors": 3,
             "baseControl": 4, "navControl": 5, "light": 6,
             "system": 7, "video_config": 8, "velocity_command": 9, "request_velocity_lease": 10,
-            "speech": 11, "zone_rename": 12,
+            "speech": 11, "zone_rename": 12, "chat": 13,
         }, actual)
 
     def test_existing_sensors_fields_and_additive_robot_info(self):
@@ -28,6 +28,7 @@ class LegacyWireContract(unittest.TestCase):
             "wheelEncoders": 1, "handEncoders": 2, "baseControlStatus": 3,
             "navControlStatus": 4, "batteryState": 5, "imu": 6,
             "CPUTemperature": 7, "video_stream": 8, "robot_info": 9, "base_state": 10, "velocity_lease": 11,
+            "chat": 12,
         }, actual)
         self.assertEqual(
             robot_pb2.Sensors.DESCRIPTOR.fields_by_name["robot_info"].message_type.full_name,
@@ -90,6 +91,19 @@ class V2Contract(unittest.TestCase):
         decoded = robot_pb2.Controls.FromString(controls.SerializeToString())
         self.assertEqual(decoded.speech.text, "Внимание, робот едет")
         self.assertFalse(decoded.speech.stop)
+
+    def test_chat_history_in_both_directions(self):
+        for message in (robot_pb2.Controls, robot_pb2.Sensors):
+            field = message.DESCRIPTOR.fields_by_name["chat"]
+            self.assertEqual(field.message_type.full_name, "rc.api.v2.ChatMessage")
+            self.assertTrue(hasattr(message().chat, "add"))  # repeated: a history
+        self.assertEqual(rc_api_v2_pb2.ChatMessage.DESCRIPTOR.fields_by_name["detail"].number, 8)
+        sensors = robot_pb2.Sensors()
+        sensors.chat.add(message_id="r-1", sender="robot", text="Что значит «база»?")
+        sensors.chat.add(message_id="r-2", sender="robot", text="(and (at robot1 zone_3))", detail=True)
+        decoded = robot_pb2.Sensors.FromString(sensors.SerializeToString())
+        self.assertEqual([m.message_id for m in decoded.chat], ["r-1", "r-2"])
+        self.assertTrue(decoded.chat[1].detail)
 
     def test_velocity_roundtrip_and_ttl(self):
         command = rc_api_v2_pb2.Velocity(valid_for_ms=300, sequence=9, frame_id="base_link")

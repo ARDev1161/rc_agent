@@ -50,6 +50,8 @@ message Controls{
      // Operator phrase for the robot TTS, or a stop; new request_id = new action.
      .rc.api.v2.SpeechRequest speech = 11;
      ZoneRename zone_rename = 12;
+     // Operator chat messages, the most recent last (capability "chat.text").
+     repeated .rc.api.v2.ChatMessage chat = 13;
 }
 
 message Sensors{
@@ -68,6 +70,8 @@ message Sensors{
      .rc.api.v2.BaseState base_state = 10;
      // Only emitted on the authenticated stream that owns this grant.
      .rc.api.v2.VelocityLease velocity_lease = 11;
+     // Robot chat messages (replies and details), the most recent last.
+     repeated .rc.api.v2.ChatMessage chat = 12;
 }
 
 service ClientOnRobot{

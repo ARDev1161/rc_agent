@@ -86,7 +86,7 @@ This section governs current work and supersedes conflicting historical handoffs
 - Task state replay/retention policy: define before P4; robot owns logs and canonical task state.
 - ROS2 interface types and parameter mapping for nonstandard robots: P2 built-in adapters first; no dynamic script injection.
 - OpenRMF integration later through external adapter, not rebuilt inside AmurCore.
-- Operator speech (2026-12-21, owner decision): an operator text field spoken by the robot TTS is allowed before P4. It is one struct `rc.api.v2.SpeechRequest` (request_id, text, stop) in `Controls.speech = 11`, extensible later (voice, volume). Repeat timing stays in the operator; the agent only forwards. The P4 chat/dialogue (`ChatMessage`, robot replies) is still open.
+- Operator speech (2026-12-21, owner decision): an operator text field spoken by the robot TTS is allowed before P4. It is one struct `rc.api.v2.SpeechRequest` (request_id, text, stop) in `Controls.speech = 11`, extensible later (voice, volume). Repeat timing stays in the operator; the agent only forwards. The P4 chat/dialogue (`ChatMessage`, robot replies) is wired for text since 2026-12-22 (Controls.chat/Sensors.chat, capability `chat.text`); tasks and audio remain open.
 
 ## Handoff (append on each change)
 - 2026-11-01: Cross-repository `feat/rc-api-v2` branches created from AmurCore:dev, rc_agent:dev, robot_orchestrator:master, ros2_rknn_llm:master. Product requirements captured above. P1 starting. No production branch changed.
@@ -1775,3 +1775,11 @@ Verified matching protobuf descriptors and Qt offscreen tests. Six operator edit
 
 ## 2026-12-22 — Paired CI for zone labels and speech
 PR #6 uses AmurCore #14 at 6e92baa25aa8f994c91acfb9115767f65feaad44 for schema and real-peer checks. The original failures compared against pre-speech dev. Local schemas match byte for byte. Check the new Actions run before merging.
+
+## 2026-12-22 — Operator chat (text dialogue with the robot)
+- Owner request: check the robot LLM (robot_planner nl_goal on the NPU) from AmurCore. P4 `ChatMessage` is now wired for text only; tasks/audio stay P4.
+- Proto (identical in both repos): `Robot.Controls.chat = 13` and `Robot.Sensors.chat = 12`, both `repeated rc.api.v2.ChatMessage`; additive `ChatMessage.detail = 8` (robot diagnostic line, e.g. the PDDL goal). Capability `chat.text`. Each side keeps a short history (operator 8, robot 16) and the receiver acts once per message_id, so two messages between exchanges are not lost.
+- AmurCore: `logic/ChatWidget` in a bottom dock tabbed with Speech (Robot > Chat). Enter/Send appends an operator message (sender "operator", UUID id, per-session conversation_id); robot messages are shown once per id, details greyed/monospace; status "waiting N s" until a non-detail reply. Changing robot drops queued operator messages. Server clears `Controls.chat` with speech (new trusted stream, cleanup, unary, untrusted) and drops `Sensors.chat` from untrusted/unary peers. Test `rc_api_v2_chat_ui` (offscreen). Russian strings in AmurCore_ru_RU.ts.
+- rc_agent: `modules/chat/ChatBridgeNode` (only with `Amur.API.chat_command_topic` and `chat_reply_topic`; optional `chat_detail_topic`): operator texts -> command topic (std_msgs/String, 2000 bytes UTF-8 safe, last 256 ids remembered); reply/detail topics -> Sensors.chat with ids "<random start prefix>-<n>". Untrusted peers and the unary path clear `chat`. Test `chat_bridge_test`.
+- BeerBot wiring: command /robot_planner/command, reply /robot_planner/reply, detail /robot_planner/goal (nl_goal_node in beerbot-planner.service, Genie drop-in).
+- NOT RUN yet: GUI against the real robot (robot offline on 2026-12-22).

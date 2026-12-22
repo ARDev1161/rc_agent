@@ -23,6 +23,7 @@
 #include "network/networkcontroller.h"
 #include "modules/battery/battery_state_node.h"
 #include "modules/speech/speech_bridge_node.h"
+#include "modules/chat/chat_bridge_node.h"
 #include "modules/video/stream_pipeline_receiver.h"
 #include "modules/video/video_control_node.h"
 #include "modules/map/map_node.h"
@@ -408,6 +409,20 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
     speechBridgeNode = std::make_shared<SpeechBridgeNode>(
       controlsPtr, network->getClientInstance()->getMutex(), speech_say_topic, speech_stop_topic);
   }
+  // Operator chat (capability "chat.text") is optional: command and reply topics
+  // set in libconfig enable the gateway to a dialogue node (e.g. robot_planner nl_goal).
+  std::shared_ptr<ChatBridgeNode> chatBridgeNode;
+  std::string chat_command_topic, chat_reply_topic, chat_detail_topic;
+  if (battery_config.searchString("Amur.API.chat_command_topic", chat_command_topic) == EXIT_SUCCESS &&
+      battery_config.searchString("Amur.API.chat_reply_topic", chat_reply_topic) == EXIT_SUCCESS &&
+      !chat_command_topic.empty() && !chat_reply_topic.empty()) {
+    if (battery_config.searchString("Amur.API.chat_detail_topic", chat_detail_topic) != EXIT_SUCCESS) {
+      chat_detail_topic.clear();
+    }
+    chatBridgeNode = std::make_shared<ChatBridgeNode>(
+      controlsPtr, sensorsPtr, network->getClientInstance()->getMutex(),
+      chat_command_topic, chat_reply_topic, chat_detail_topic);
+  }
   // Robot-specific ROS2 bindings live in libconfig; ROS2 parameters remain
   // independently usable for runtime tuning. The defaults preserve dev wiring.
   const auto map_profile = loadMapEndpointProfile(endpoint_config);
@@ -495,6 +510,9 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
   }
   if (speechBridgeNode) {
     executor.add_node(speechBridgeNode);
+  }
+  if (chatBridgeNode) {
+    executor.add_node(chatBridgeNode);
   }
   executor.add_node(mapNode);
   if (baseControlNode) {
