@@ -42,7 +42,13 @@ public:
                      std::shared_ptr<std::mutex> grpc_mutex,
                      const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
 
+    void enableZoneRename(std::shared_ptr<Robot::Controls> controls,
+                          std::shared_ptr<std::mutex> lock, const std::string &topic);
 private:
+    rclcpp::TimerBase::SharedPtr rename_timer_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr rename_pub_;
+    std::string last_rename_;
+
     /**
      * @brief Callback function for processing incoming map messages.
      *

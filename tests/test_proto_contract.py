@@ -19,6 +19,7 @@ class LegacyWireContract(unittest.TestCase):
             "cameraServos": 1, "wheelMotors": 2, "handMotors": 3,
             "baseControl": 4, "navControl": 5, "light": 6,
             "system": 7, "video_config": 8, "velocity_command": 9, "request_velocity_lease": 10,
+            "speech": 11, "zone_rename": 12,
         }, actual)
 
     def test_existing_sensors_fields_and_additive_robot_info(self):
@@ -68,6 +69,27 @@ class V2Contract(unittest.TestCase):
         event.audio = b"\\x00\\x01"
         self.assertEqual(event.WhichOneof("content"), "audio")
         self.assertFalse(event.HasField("text"))
+
+    def test_rename_round_trip(self):
+        controls = robot_pb2.Controls()
+        controls.zone_rename.CopyFrom(robot_pb2.ZoneRename(
+            request_id="edit-1", robot_id="test", zone_id=4294967297,
+            expected_name="zone_1", name="Кухня"))
+        decoded = robot_pb2.Controls.FromString(controls.SerializeToString())
+        self.assertEqual(decoded.zone_rename, controls.zone_rename)
+        self.assertFalse(decoded.HasField("speech"))
+
+    def test_speech_request_is_one_struct_in_controls(self):
+        field = robot_pb2.Controls.DESCRIPTOR.fields_by_name["speech"]
+        self.assertEqual(field.message_type.full_name, "rc.api.v2.SpeechRequest")
+        self.assertEqual({f.name: f.number for f in rc_api_v2_pb2.SpeechRequest.DESCRIPTOR.fields},
+                         {"request_id": 1, "text": 2, "stop": 3})
+        controls = robot_pb2.Controls()
+        controls.speech.request_id = "s-1"
+        controls.speech.text = "Внимание, робот едет"
+        decoded = robot_pb2.Controls.FromString(controls.SerializeToString())
+        self.assertEqual(decoded.speech.text, "Внимание, робот едет")
+        self.assertFalse(decoded.speech.stop)
 
     def test_velocity_roundtrip_and_ttl(self):
         command = rc_api_v2_pb2.Velocity(valid_for_ms=300, sequence=9, frame_id="base_link")

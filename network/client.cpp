@@ -211,6 +211,8 @@ grpc::Status grpcClient::DataExchange()
             reply.clear_request_velocity_lease();
             reply.clear_navcontrol(); // Unary exchange cannot submit operator commands.
             reply.clear_video_config();
+            reply.clear_speech();
+            reply.clear_zone_rename();
             *controls_ = std::move(reply);
             return status;
         }
@@ -410,9 +412,14 @@ grpc::Status grpcClient::DataStreamExchange()
                 // The generic Controls snapshot must never be a second motion path.
                 incoming.clear_velocity_command();
                 incoming.clear_request_velocity_lease();
+                if (incoming.has_zone_rename() && (incoming.zone_rename().robot_id().empty() ||
+                    incoming.zone_rename().robot_id() != outgoing.robot_info().robot_id()))
+                    incoming.clear_zone_rename();
                 if (!trustedOperator(context) || !outgoing.has_robot_info()) {
                     incoming.clear_navcontrol();
                     incoming.clear_video_config();
+                    incoming.clear_speech();
+                    incoming.clear_zone_rename();
                 }
                 {
                     std::lock_guard<std::mutex> lock(*muClient);

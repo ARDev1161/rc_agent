@@ -86,6 +86,7 @@ This section governs current work and supersedes conflicting historical handoffs
 - Task state replay/retention policy: define before P4; robot owns logs and canonical task state.
 - ROS2 interface types and parameter mapping for nonstandard robots: P2 built-in adapters first; no dynamic script injection.
 - OpenRMF integration later through external adapter, not rebuilt inside AmurCore.
+- Operator speech (2026-12-21, owner decision): an operator text field spoken by the robot TTS is allowed before P4. It is one struct `rc.api.v2.SpeechRequest` (request_id, text, stop) in `Controls.speech = 11`, extensible later (voice, volume). Repeat timing stays in the operator; the agent only forwards. The P4 chat/dialogue (`ChatMessage`, robot replies) is still open.
 
 ## Handoff (append on each change)
 - 2026-11-01: Cross-repository `feat/rc-api-v2` branches created from AmurCore:dev, rc_agent:dev, robot_orchestrator:master, ros2_rknn_llm:master. Product requirements captured above. P1 starting. No production branch changed.
@@ -1758,3 +1759,19 @@ New headless integration tests complement the earlier protobuf-only and full-bui
 
 ## Handoff — 2026-12-13, development moves to dev
 - feat/rc-api-v2 was fast-forward merged into dev in both AmurCore and rc_agent (AmurCore af5c425, rc_agent ce0c4aa, CI green including the ASan jobs) and is removed. Work on dev; CI runs on pushes to dev and on PRs; the peer checkouts in CI use the other repository's dev. The old API stays on master. Older handoffs above that say "feat/rc-api-v2" refer to what is now dev.
+
+## Handoff — 2026-12-21, operator speech (TTS)
+- Owner request: a text field for the active robot with Play/Stop and a Repeat checkbox that shows the interval (seconds or minutes); the protocol carries only the phrase and a stop signal, grouped in one struct.
+- Proto (identical in both repos): `rc.api.v2.SpeechRequest {request_id=1, text=2, stop=3}`, `Robot.Controls.speech = 11`. Capability `speech.tts`. Contract tests (test_proto_contract.py, proto_cpp_smoke.cpp) extended.
+- AmurCore: `logic/SpeechWidget` in a bottom dock (Robot > Speech toggles it). Play writes a new request_id; Repeat resends the same text with a new id every N s/min; Stop writes stop=true and ends repeating; repeating also ends when the robot disconnects or lacks `speech.tts`. Server clears `speech` on a new trusted stream, on its cleanup, in the unary path and for untrusted peers. Test `rc_api_v2_speech_ui` (offscreen). Russian strings in AmurCore_ru_RU.ts.
+- rc_agent: `modules/speech/SpeechBridgeNode` (only with `Amur.API.speech_say_topic` and `speech_stop_topic` set) polls Controls.speech at 10 Hz; acts once per new request_id (last 64 ids remembered, so a resend after reconnect is ignored); publishes std_msgs/String on the say topic (cut to 500 bytes, UTF-8 safe) or std_msgs/Empty on the stop topic. Untrusted peers and the unary path clear `speech`. Test `speech_bridge_test`.
+- Robot side: beerbot_audio `tts_node.py` (piper -> pacat, queue, stop kills the pipeline) on /operator/speech/{say,stop,state}.
+- Tests: rc_agent colcon build + ctest in the Humble container, all pass incl. speech_bridge_test; E2E in the container: rc_agent against a loopback operator that keeps the same SpeechRequest in every 20 ms snapshot -> exactly one say per id, one stop. AmurCore: speech widget test and proto smoke built on the host (Qt5 offscreen) pass; the full AmurCore build with gRPC is left to CI. tts_node on the RB3 (piper ru_RU-ruslan-medium, PulseAudio): ~0.5 s to first audio, stop cuts playback and drops the queue. NOT RUN: AmurCore GUI against the real robot, the new rc_agent on the robot (needs an image).
+- CI: ros2-humble-build and the ASan job peer pin moved AmurCore 3cf62e8 -> 721c6cd (feat/speech-text, has SpeechRequest; the proto cmp needs it). protobuf-compatibility in both repos compares with the peer dev, so it stays red until the first of AmurCore#13 / rc_agent#5 is merged; re-run the other one after that.
+
+## 2026-12-22 — Tracked zone renaming and operator speech
+Controls.zone_rename (field 12) and Controls.speech (field 11) share the operator stream. The map UI waits for confirmation from the robot snapshot. The agent forwards robot-bound edits to the zones topic plus /rename. mapannotator persists the label while keeping the PDDL ID stable.
+Verified matching protobuf descriptors and Qt offscreen tests. Six operator edits were confirmed on the robot in the saved snapshot and ROS output. Loopback transport could not bind in the local sandbox. Verify cross-repo CI before merging.
+
+## 2026-12-22 — Paired CI for zone labels and speech
+PR #6 uses AmurCore #14 at 6e92baa25aa8f994c91acfb9115767f65feaad44 for schema and real-peer checks. The original failures compared against pre-speech dev. Local schemas match byte for byte. Check the new Actions run before merging.
