@@ -33,16 +33,22 @@ public:
      *
      * @param mapPtr Shared pointer to the GetMapResponse object which will be filled.
      * @param mapTopicName Name of the ROS 2 topic to subscribe to (e.g., "/map").
-     * @param grpc_mutex Reference to a mutex used for thread-safe operations on gRPC data.
+     * @param grpc_mutex Shared pointer to a mutex used for thread-safe operations on gRPC data.
      * @param options Optional rclcpp::NodeOptions for node configuration.
      */
     explicit MapNode(std::shared_ptr<GetMapResponse> mapPtr,
                      std::string mapTopicName,
                      std::string zonesTopicName,
-                     std::mutex &grpc_mutex,
+                     std::shared_ptr<std::mutex> grpc_mutex,
                      const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
 
+    void enableZoneRename(std::shared_ptr<Robot::Controls> controls,
+                          std::shared_ptr<std::mutex> lock, const std::string &topic);
 private:
+    rclcpp::TimerBase::SharedPtr rename_timer_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr rename_pub_;
+    std::string last_rename_;
+
     /**
      * @brief Callback function for processing incoming map messages.
      *
@@ -90,6 +96,10 @@ private:
     /// Subscriber for mapannotator zone data
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr zones_sub_;
 
+    /// Trusted local TF frame bindings (defaults preserve legacy behavior).
+    std::string map_tf_frame_;
+    std::string robot_tf_frame_;
+
     /// Delay (in milliseconds) for TF update timer
     int tfUpdateDelayMs = 200;
     /// Incremented on each incoming map update.
@@ -100,14 +110,16 @@ private:
     /// Shared pointer to the GetMapResponse protobuf object
     std::shared_ptr<GetMapResponse> proto_map_;
 
-    /// Reference to a mutex for protecting gRPC-related data
-    std::mutex &grpc_mutex_;
+    /// Shared pointer to a mutex for protecting gRPC-related data
+    std::shared_ptr<std::mutex> grpc_mutex_;
 
     // TF2 members:
     /// Buffer for TF2 transforms
     tf2_ros::Buffer tf_buffer_;
-    /// Listener for TF2, using tf_buffer_
-    tf2_ros::TransformListener tf_listener_;
+    /// Listener for TF2, using tf_buffer_. Created after the parameters are
+    /// validated: it starts its own executor thread, and destroying it right
+    /// after construction (a throwing constructor) can hang in join().
+    std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
     /// Timer for triggering TF updates
     rclcpp::TimerBase::SharedPtr timer_;
 };

@@ -1,4 +1,5 @@
 #include "map_node.h"
+#include <stdexcept>
 #ifdef HAVE_NLOHMANN_JSON
 #include <nlohmann/json.hpp>
 #endif
@@ -6,14 +7,21 @@
 MapNode::MapNode(std::shared_ptr<GetMapResponse> mapPtr,
                  std::string mapTopicName,
                  std::string zonesTopicName,
-                 std::mutex &grpc_mutex,
+                 std::shared_ptr<std::mutex> grpc_mutex,
                  const rclcpp::NodeOptions & options)
     : rclcpp::Node("map_node", options),
       proto_map_(mapPtr),
       grpc_mutex_(grpc_mutex),
-      tf_buffer_(this->get_clock()), // Initialize tf_buffer_ with node's clock
-      tf_listener_(tf_buffer_) // Initialize tf_listener_ using tf_buffer_
+      tf_buffer_(this->get_clock()) // Initialize tf_buffer_ with node's clock
 {
+    map_tf_frame_ = this->declare_parameter<std::string>("map.tf_map_frame", "map");
+    robot_tf_frame_ = this->declare_parameter<std::string>("map.tf_robot_frame", "base_link");
+    if (map_tf_frame_.empty() || robot_tf_frame_.empty()) {
+        throw std::invalid_argument("MapNode TF2 frame names must not be empty");
+    }
+    if (mapTopicName.empty() || zonesTopicName.empty()) {
+        throw std::invalid_argument("MapNode topic names must not be empty");
+    }
     // Create a subscription for nav_msgs::msg::OccupancyGrid messages
     map_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
         mapTopicName,
@@ -32,16 +40,41 @@ MapNode::MapNode(std::shared_ptr<GetMapResponse> mapPtr,
         std::chrono::milliseconds(tfUpdateDelayMs),
         std::bind(&MapNode::tfUpdateCallback, this)
     );
+    // Last: nothing below may throw (see tf_listener_ in map_node.h).
+    tf_listener_ = std::make_unique<tf2_ros::TransformListener>(tf_buffer_);
 
     RCLCPP_INFO(this->get_logger(), "MapNode subscribed to %s and %s",
                 mapTopicName.c_str(), zonesTopicName.c_str());
+}
+
+void MapNode::enableZoneRename(std::shared_ptr<Robot::Controls> controls,
+                               std::shared_ptr<std::mutex> lock, const std::string &topic)
+{
+    rename_pub_ = create_publisher<std_msgs::msg::String>(topic + "/rename", 10);
+    rename_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this, controls, lock]() {
+        Robot::ZoneRename r;
+        {
+            std::lock_guard<std::mutex> guard(*lock);
+            if (!controls->has_zone_rename()) return;
+            r = controls->zone_rename();
+        }
+        if (r.request_id().empty() || last_rename_ == r.request_id() || !r.zone_id() ||
+            r.name().empty() || r.name().size() > 128 || r.expected_name().size() > 512 ||
+            r.name().find_first_of("\r\n") != std::string::npos ||
+            r.expected_name().find_first_of("\r\n") != std::string::npos) return;
+        if (!rename_pub_->get_subscription_count()) return;
+        std_msgs::msg::String msg;
+        msg.data = std::to_string(r.zone_id()) + "\n" + r.expected_name() + "\n" + r.name();
+        rename_pub_->publish(msg);
+        last_rename_ = r.request_id();
+    });
 }
 
 void MapNode::map_callback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
 {
     RCLCPP_DEBUG(this->get_logger(), "MapHandler received new map data");
     {
-        std::lock_guard<std::mutex> lock(grpc_mutex_);
+        std::lock_guard<std::mutex> lock(*grpc_mutex_);
         fillOccupancyGridProtobuf(*proto_map_->mutable_map(), msg);
         proto_map_->set_map_seq(++map_seq_);
     }
@@ -49,7 +82,7 @@ void MapNode::map_callback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg)
 
 void MapNode::zones_callback(const std_msgs::msg::String::SharedPtr msg)
 {
-    std::lock_guard<std::mutex> lock(grpc_mutex_);
+    std::lock_guard<std::mutex> lock(*grpc_mutex_);
     if (!msg) {
         proto_map_->clear_zone_map();
         proto_map_->set_zone_seq(++zone_seq_);
@@ -168,7 +201,11 @@ void MapNode::fillOccupancyGridProtobuf(OccupancyGrid &proto_map, const nav_msgs
 }
 
 void MapNode::tfUpdateCallback() {
-    getRobotPose(*proto_map_->mutable_robotpose(), "map", "base_link");
+    Pose pose;
+    if (getRobotPose(pose, map_tf_frame_, robot_tf_frame_)) {
+        std::lock_guard<std::mutex> lock(*grpc_mutex_);
+        proto_map_->mutable_robotpose()->CopyFrom(pose);
+    }
 }
 
 bool MapNode::getRobotPose(Pose &robotPose, std::string mapTF, std::string robotTF)
