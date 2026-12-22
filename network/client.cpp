@@ -211,6 +211,7 @@ grpc::Status grpcClient::DataExchange()
             reply.clear_request_velocity_lease();
             reply.clear_navcontrol(); // Unary exchange cannot submit operator commands.
             reply.clear_video_config();
+            reply.clear_speech();
             reply.clear_zone_rename();
             *controls_ = std::move(reply);
             return status;
@@ -417,6 +418,7 @@ grpc::Status grpcClient::DataStreamExchange()
                 if (!trustedOperator(context) || !outgoing.has_robot_info()) {
                     incoming.clear_navcontrol();
                     incoming.clear_video_config();
+                    incoming.clear_speech();
                     incoming.clear_zone_rename();
                 }
                 {
