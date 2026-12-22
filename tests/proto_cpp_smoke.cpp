@@ -202,6 +202,13 @@ int main() {
   chat.set_audio(std::string(8, '\0'));
   assert(chat.content_case() == rc::api::v2::ChatMessage::kAudio);
 
+  Robot::Controls speech_controls;
+  speech_controls.mutable_speech()->set_request_id("s-2");
+  speech_controls.mutable_speech()->set_stop(true);
+  Robot::Controls speech_decoded;
+  assert(speech_decoded.ParseFromString(speech_controls.SerializeAsString()));
+  assert(speech_decoded.speech().request_id() == "s-2" && speech_decoded.speech().stop());
+
   rc::api::v2::TaskStatus stage;
   stage.set_task_id("task1");
   stage.set_parent_id("task0");

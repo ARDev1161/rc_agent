@@ -67,6 +67,11 @@ set(BATTERY_SOURCES
     modules/battery/battery_state_node.cpp
 )
 
+set(SPEECH_SOURCES
+    modules/speech/speech_bridge_node.h
+    modules/speech/speech_bridge_node.cpp
+)
+
 set(NAVIGATOR_SOURCES
     modules/nav2/nav_command.h
     modules/nav2/nav_command.cpp
@@ -89,6 +94,7 @@ set(MAP_SOURCES
 set(MODULES
     ${VIDEO_SOURCES}
     ${BATTERY_SOURCES}
+    ${SPEECH_SOURCES}
     ${MAP_SOURCES}
     ${NAVIGATOR_SOURCES}
     ${BASECONTROL_SOURCES}
@@ -181,6 +187,16 @@ if(BUILD_TESTING)
     target_include_directories(battery_freshness_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     ament_target_dependencies(battery_freshness_test rclcpp sensor_msgs)
     target_link_libraries(battery_freshness_test RobotProtos)
+  endif()
+
+  ament_add_gtest(speech_bridge_test
+    test/unit_tests/speech_bridge_test.cpp
+    modules/speech/speech_bridge_node.cpp
+  )
+  if(TARGET speech_bridge_test)
+    target_include_directories(speech_bridge_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    ament_target_dependencies(speech_bridge_test rclcpp std_msgs)
+    target_link_libraries(speech_bridge_test RobotProtos)
   endif()
 
   ament_add_gtest(video_control_service_test
