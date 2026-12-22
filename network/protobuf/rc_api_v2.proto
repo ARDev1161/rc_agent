@@ -143,6 +143,9 @@ message TaskStatus {
   uint64 revision = 7;   // Monotonic per task within robot.
 }
 
+// Operator <-> robot dialogue (capability "chat.text"). Both directions carry
+// a short history (Controls.chat, Sensors.chat) and the receiver acts once per
+// new message_id, so a message is not lost between two exchanges.
 message ChatMessage {
   string message_id = 1;
   string conversation_id = 2;
@@ -153,6 +156,9 @@ message ChatMessage {
     bytes audio = 6;     // Size-limited chunking is needed before enabling.
   }
   string audio_mime_type = 7;
+  // Robot diagnostic line, not a reply (e.g. the goal a planner derived from
+  // the operator phrase); shown secondary.
+  bool detail = 8;
 }
 
 // Operator text the robot speaks with its TTS (capability "speech.tts").
