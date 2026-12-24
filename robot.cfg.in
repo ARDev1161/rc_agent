@@ -67,6 +67,23 @@ Amur:
         // forwards Controls.speech to a TTS node, e.g. beerbot_audio tts_node.py.
         // speech_say_topic = "/operator/speech/say";   // std_msgs/String
         // speech_stop_topic = "/operator/speech/stop"; // std_msgs/Empty
+        // Optional robot microphone (add "audio.microphone" to capabilities):
+        // AmurCore switches it on and off and sets its own playback volume;
+        // the robot sends RTP over UDP to the connected operator host.
+        // audio:
+        // {
+        //     source = "alsa";          // "alsa" | "pulse" | "test" (sine tone)
+        //     device = "default";       // ALSA PCM ("hw:0,0", "plughw:1,0", "pulse")
+        //                               // or a PulseAudio source name (pulse)
+        //     // pulse_server = "unix:/var/run/pulse/native"; // system PulseAudio
+        //     codec = "l16";            // "l16" (PCM), "pcmu" (G.711, 8 kHz), "opus"
+        //     sample_rate = 16000;      // Hz; opus: 8000/12000/16000/24000/48000
+        //     channels = 1;
+        //     gain = 1.0;               // microphone gain on the robot, 0..10
+        //     port = 5602;              // operator UDP port (video uses 5600)
+        //     // bitrate_kbps = 32;     // opus only
+        //     // host = "10.0.0.5";     // fixed operator host instead of the connected one
+        // };
         // P2: trusted local ROS2 endpoint mappings (libconfig, not ROS params).
         // Leave endpoints unset to preserve legacy defaults.
         // endpoints:

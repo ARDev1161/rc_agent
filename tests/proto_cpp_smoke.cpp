@@ -209,6 +209,20 @@ int main() {
   assert(speech_decoded.ParseFromString(speech_controls.SerializeAsString()));
   assert(speech_decoded.speech().request_id() == "s-2" && speech_decoded.speech().stop());
 
+  Robot::Controls audio_controls;
+  audio_controls.mutable_audio()->set_enabled(true);
+  Robot::Sensors audio_sensors;
+  audio_sensors.mutable_audio()->set_streaming(true);
+  audio_sensors.mutable_audio()->set_codec(rc::api::v2::AUDIO_CODEC_OPUS);
+  audio_sensors.mutable_audio()->set_port(5602);
+  Robot::Controls audio_controls_decoded;
+  Robot::Sensors audio_sensors_decoded;
+  assert(audio_controls_decoded.ParseFromString(audio_controls.SerializeAsString()));
+  assert(audio_sensors_decoded.ParseFromString(audio_sensors.SerializeAsString()));
+  assert(audio_controls_decoded.audio().enabled());
+  assert(audio_sensors_decoded.audio().codec() == rc::api::v2::AUDIO_CODEC_OPUS &&
+         audio_sensors_decoded.audio().port() == 5602);
+
   rc::api::v2::TaskStatus stage;
   stage.set_task_id("task1");
   stage.set_parent_id("task0");

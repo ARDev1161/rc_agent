@@ -23,6 +23,7 @@
 #include "network/networkcontroller.h"
 #include "modules/battery/battery_state_node.h"
 #include "modules/speech/speech_bridge_node.h"
+#include "modules/audio/audio_stream_node.h"
 #include "modules/video/stream_pipeline_receiver.h"
 #include "modules/video/video_control_node.h"
 #include "modules/map/map_node.h"
@@ -408,6 +409,28 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
     speechBridgeNode = std::make_shared<SpeechBridgeNode>(
       controlsPtr, network->getClientInstance()->getMutex(), speech_say_topic, speech_stop_topic);
   }
+  // Robot microphone (capability "audio.microphone"): group Amur.API.audio sets the
+  // device and format; the operator only switches it on and off (Controls.audio).
+  std::shared_ptr<rc::audio::AudioStreamNode> audioStreamNode;
+  try {
+    if (auto audio = rc::audio::loadAudioConfig(battery_config)) {
+      std::weak_ptr<NetworkController> weak_network = network;
+      audioStreamNode = std::make_shared<rc::audio::AudioStreamNode>(
+        controlsPtr, sensorsPtr, network->getClientInstance()->getMutex(), *audio,
+        [weak_network]() {
+          auto net = weak_network.lock();
+          return net ? net->getLastConnectedIP() : std::string();
+        });
+      std::vector<std::string> advertised;
+      battery_config.searchStringList("Amur.API.capabilities", advertised);
+      if (std::find(advertised.begin(), advertised.end(), rc::audio::kCapability) == advertised.end())
+        RCLCPP_WARN(paramNode->get_logger(), "Amur.API.audio is set but \"%s\" is not in "
+                    "Amur.API.capabilities: AmurCore will not offer the microphone",
+                    rc::audio::kCapability);
+    }
+  } catch (const std::exception &error) {
+    RCLCPP_ERROR(paramNode->get_logger(), "Robot microphone disabled: %s", error.what());
+  }
   // Robot-specific ROS2 bindings live in libconfig; ROS2 parameters remain
   // independently usable for runtime tuning. The defaults preserve dev wiring.
   const auto map_profile = loadMapEndpointProfile(endpoint_config);
@@ -495,6 +518,9 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
   }
   if (speechBridgeNode) {
     executor.add_node(speechBridgeNode);
+  }
+  if (audioStreamNode) {
+    executor.add_node(audioStreamNode);
   }
   executor.add_node(mapNode);
   if (baseControlNode) {
