@@ -72,6 +72,26 @@ set(SPEECH_SOURCES
     modules/speech/speech_bridge_node.cpp
 )
 
+# Robot microphone sender (optional): without GStreamer development files the
+# agent builds and reports "built without GStreamer" when audio is requested.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(GST IMPORTED_TARGET gstreamer-1.0)
+endif()
+set(AUDIO_SOURCES
+    modules/audio/audio_config.h
+    modules/audio/audio_sender.h
+    modules/audio/audio_sender.cpp
+    modules/audio/audio_stream_node.h
+    modules/audio/audio_stream_node.cpp
+)
+function(rc_agent_use_gstreamer target)
+  if(GST_FOUND)
+    target_compile_definitions(${target} PRIVATE RC_AGENT_HAVE_GSTREAMER=1)
+    target_link_libraries(${target} PkgConfig::GST)
+  endif()
+endfunction()
+
 set(NAVIGATOR_SOURCES
     modules/nav2/nav_command.h
     modules/nav2/nav_command.cpp
@@ -95,6 +115,7 @@ set(MODULES
     ${VIDEO_SOURCES}
     ${BATTERY_SOURCES}
     ${SPEECH_SOURCES}
+    ${AUDIO_SOURCES}
     ${MAP_SOURCES}
     ${NAVIGATOR_SOURCES}
     ${BASECONTROL_SOURCES}
@@ -106,6 +127,7 @@ add_executable(${PROJECT_NAME}
   ${MODULES}
 )
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+rc_agent_use_gstreamer(${PROJECT_NAME})
 
 if(BUILD_TESTING)
   ament_add_gtest(nav2_endpoint_binding_test
@@ -197,6 +219,20 @@ if(BUILD_TESTING)
     target_include_directories(speech_bridge_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     ament_target_dependencies(speech_bridge_test rclcpp std_msgs)
     target_link_libraries(speech_bridge_test RobotProtos)
+  endif()
+
+  ament_add_gtest(audio_stream_test
+    test/unit_tests/audio_stream_test.cpp
+    modules/audio/audio_sender.cpp
+    modules/audio/audio_stream_node.cpp
+    config/configprocessor.cpp
+    TIMEOUT 30
+  )
+  if(TARGET audio_stream_test)
+    target_include_directories(audio_stream_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    ament_target_dependencies(audio_stream_test rclcpp)
+    target_link_libraries(audio_stream_test RobotProtos config++)
+    rc_agent_use_gstreamer(audio_stream_test)
   endif()
 
   ament_add_gtest(video_control_service_test

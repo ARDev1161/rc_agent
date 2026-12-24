@@ -50,6 +50,9 @@ message Controls{
      // Operator phrase for the robot TTS, or a stop; new request_id = new action.
      .rc.api.v2.SpeechRequest speech = 11;
      ZoneRename zone_rename = 12;
+     // 13 is taken by chat (feat/operator-chat).
+     // Robot microphone on/off for this operator (capability "audio.microphone").
+     .rc.api.v2.AudioConfig audio = 14;
 }
 
 message Sensors{
@@ -68,6 +71,8 @@ message Sensors{
      .rc.api.v2.BaseState base_state = 10;
      // Only emitted on the authenticated stream that owns this grant.
      .rc.api.v2.VelocityLease velocity_lease = 11;
+     // 12 is taken by chat (feat/operator-chat).
+     .rc.api.v2.AudioStatus audio = 13;
 }
 
 service ClientOnRobot{

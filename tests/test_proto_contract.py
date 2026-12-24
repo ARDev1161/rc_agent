@@ -19,7 +19,7 @@ class LegacyWireContract(unittest.TestCase):
             "cameraServos": 1, "wheelMotors": 2, "handMotors": 3,
             "baseControl": 4, "navControl": 5, "light": 6,
             "system": 7, "video_config": 8, "velocity_command": 9, "request_velocity_lease": 10,
-            "speech": 11, "zone_rename": 12,
+            "speech": 11, "zone_rename": 12, "audio": 14,
         }, actual)
 
     def test_existing_sensors_fields_and_additive_robot_info(self):
@@ -28,6 +28,7 @@ class LegacyWireContract(unittest.TestCase):
             "wheelEncoders": 1, "handEncoders": 2, "baseControlStatus": 3,
             "navControlStatus": 4, "batteryState": 5, "imu": 6,
             "CPUTemperature": 7, "video_stream": 8, "robot_info": 9, "base_state": 10, "velocity_lease": 11,
+            "audio": 13,
         }, actual)
         self.assertEqual(
             robot_pb2.Sensors.DESCRIPTOR.fields_by_name["robot_info"].message_type.full_name,
@@ -90,6 +91,27 @@ class V2Contract(unittest.TestCase):
         decoded = robot_pb2.Controls.FromString(controls.SerializeToString())
         self.assertEqual(decoded.speech.text, "Внимание, робот едет")
         self.assertFalse(decoded.speech.stop)
+
+    def test_robot_microphone_switch_and_status(self):
+        self.assertEqual(robot_pb2.Controls.DESCRIPTOR.fields_by_name["audio"].message_type.full_name,
+                         "rc.api.v2.AudioConfig")
+        self.assertEqual(robot_pb2.Sensors.DESCRIPTOR.fields_by_name["audio"].message_type.full_name,
+                         "rc.api.v2.AudioStatus")
+        self.assertEqual({f.name: f.number for f in rc_api_v2_pb2.AudioStatus.DESCRIPTOR.fields},
+                         {"streaming": 1, "codec": 2, "sample_rate": 3, "channels": 4,
+                          "port": 5, "payload_type": 6, "error": 7})
+        self.assertEqual(rc_api_v2_pb2.AUDIO_CODEC_L16, 1)
+        self.assertEqual(rc_api_v2_pb2.AUDIO_CODEC_PCMU, 2)
+        self.assertEqual(rc_api_v2_pb2.AUDIO_CODEC_OPUS, 3)
+        controls = robot_pb2.Controls()
+        controls.audio.enabled = True
+        self.assertTrue(robot_pb2.Controls.FromString(controls.SerializeToString()).audio.enabled)
+        sensors = robot_pb2.Sensors()
+        sensors.audio.streaming = True
+        sensors.audio.codec = rc_api_v2_pb2.AUDIO_CODEC_L16
+        sensors.audio.sample_rate = 16000
+        sensors.audio.port = 5602
+        self.assertEqual(robot_pb2.Sensors.FromString(sensors.SerializeToString()).audio, sensors.audio)
 
     def test_velocity_roundtrip_and_ttl(self):
         command = rc_api_v2_pb2.Velocity(valid_for_ms=300, sequence=9, frame_id="base_link")

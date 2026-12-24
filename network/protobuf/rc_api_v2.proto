@@ -165,6 +165,34 @@ message SpeechRequest {
   bool stop = 3;
 }
 
+// Robot microphone to the operator (capability "audio.microphone"). The robot
+// sends RTP over UDP to the operator host it is connected to; the device,
+// codec and rate are robot-local config, never chosen by the operator.
+enum AudioCodec {
+  AUDIO_CODEC_UNSPECIFIED = 0;
+  AUDIO_CODEC_L16 = 1;   // RTP L16, 16-bit big-endian PCM (RFC 3551).
+  AUDIO_CODEC_PCMU = 2;  // RTP PCMU (G.711 mu-law), 8 kHz.
+  AUDIO_CODEC_OPUS = 3;  // RTP Opus, clock rate 48000.
+}
+
+// Operator request, level-triggered like the other Controls fields: the robot
+// streams while the latest snapshot of a live stream has enabled = true, and
+// stops when it is false, absent or the stream ends.
+message AudioConfig {
+  bool enabled = 1;
+}
+
+// What the robot microphone sender does now.
+message AudioStatus {
+  bool streaming = 1;     // Sender running towards this operator.
+  AudioCodec codec = 2;
+  uint32 sample_rate = 3; // Hz of the decoded audio.
+  uint32 channels = 4;
+  uint32 port = 5;        // Operator UDP port the RTP goes to.
+  uint32 payload_type = 6;
+  string error = 7;       // Last sender error, empty when fine.
+}
+
 // Future operation dispatch is through configured, allowlisted agent endpoints.
 message ActionParameter {
   string name = 1;
