@@ -61,8 +61,11 @@ inline std::optional<EncodedSource> parseEncodedSource(const std::string &spec)
 
 /**
  * Operator-side receiver for an RTP H.264/H.265 stream (AmurCore's OpenCV capture).
- * 400 ms jitter buffer: over a VPN frames arrive up to ~250 ms late, and a packet the
- * default 200 ms buffer drops breaks decoding until the next key frame.
+ * Lowest latency for teleoperation: no jitter buffer, so a frame is decoded as soon as
+ * its last packet arrives (rtpjitterbuffer delays every frame by its full latency, it
+ * does not release a complete frame early). A late packet only delays its own frame;
+ * a lost or reordered one costs the frames up to the next key frame (1 s).
+ * thread-type=slice: frame threading in libav holds one frame per thread.
  * output-corrupt=false: after a lost packet the operator sees the last good frame
  * until the next key frame instead of smeared blocks.
  */
@@ -71,8 +74,8 @@ inline std::string receivePipeline(const std::string &codec, int port)
     const std::string c = codec == "h265" ? "265" : "264";
     return "udpsrc port=" + std::to_string(port) +
            " caps=\"application/x-rtp,media=video,encoding-name=H" + c +
-           ",payload=96,clock-rate=90000\" ! rtpjitterbuffer latency=400 ! rtph" + c + "depay ! h" + c +
-           "parse ! avdec_h" + c + " output-corrupt=false ! videoconvert ! video/x-raw,format=BGR"
+           ",payload=96,clock-rate=90000\" ! rtph" + c + "depay ! h" + c +
+           "parse ! avdec_h" + c + " output-corrupt=false thread-type=slice ! videoconvert ! video/x-raw,format=BGR"
            " ! appsink drop=true max-buffers=1 sync=false";
 }
 
