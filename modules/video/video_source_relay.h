@@ -23,6 +23,14 @@ public:
       output_topic_, rclcpp::SensorDataQoS());
   }
 
+  /** Stop relaying (the selected camera sends its own encoded stream). */
+  void stopSource()
+  {
+    subscription_.reset();
+    std::lock_guard<std::mutex> lock(warn_mutex_);
+    source_topic_.clear();
+  }
+
   void updateSource(const std::string &topic)
   {
     {

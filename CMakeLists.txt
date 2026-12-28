@@ -257,7 +257,7 @@ if(BUILD_TESTING)
   )
   if(TARGET video_control_service_test)
     target_include_directories(video_control_service_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    ament_target_dependencies(video_control_service_test rclcpp sensor_msgs)
+    ament_target_dependencies(video_control_service_test rclcpp sensor_msgs std_msgs)
     target_link_libraries(video_control_service_test NetworkController)
   endif()
 

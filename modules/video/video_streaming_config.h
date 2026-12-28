@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
 #include "video.pb.h"
 
@@ -35,6 +36,40 @@ inline video::VideoFormat encoderFormat(const video::VideoFormat &request,
  * conversion. The second tee branch only feeds GSCam's appsink (its /image_raw
  * has no consumer), so it runs at 1 fps.
  */
+/**
+ * A camera that encodes on its own (e.g. the OAK-D H.265 encoder): rc_agent does not
+ * relay its frames to the x264 sender but asks it, through control_topic
+ * (std_msgs/String "host:port", "" = stop), to send RTP straight to the operator.
+ * Parameter form: "image_topic|control_topic|codec" with codec h264 or h265.
+ */
+struct EncodedSource {
+    std::string topic;
+    std::string control_topic;
+    std::string codec;  // "h264" | "h265"
+};
+
+inline std::optional<EncodedSource> parseEncodedSource(const std::string &spec)
+{
+    const auto a = spec.find('|');
+    const auto b = a == std::string::npos ? std::string::npos : spec.find('|', a + 1);
+    if (b == std::string::npos) return std::nullopt;
+    EncodedSource out{spec.substr(0, a), spec.substr(a + 1, b - a - 1), spec.substr(b + 1)};
+    if (out.topic.empty() || out.control_topic.empty() || (out.codec != "h264" && out.codec != "h265"))
+        return std::nullopt;
+    return out;
+}
+
+/** Operator-side receiver for an RTP H.264/H.265 stream (AmurCore's OpenCV capture). */
+inline std::string receivePipeline(const std::string &codec, int port)
+{
+    const std::string c = codec == "h265" ? "265" : "264";
+    return "udpsrc port=" + std::to_string(port) +
+           " caps=\"application/x-rtp,media=video,encoding-name=H" + c +
+           ",payload=96,clock-rate=90000\" ! rtpjitterbuffer ! rtph" + c + "depay ! h" + c +
+           "parse ! avdec_h" + c + " ! videoconvert ! video/x-raw,format=BGR"
+           " ! appsink drop=true max-buffers=1 sync=false";
+}
+
 inline std::string h264Pipeline(const std::string &source, const video::VideoFormat &format,
                                 const std::string &host, int port)
 {
