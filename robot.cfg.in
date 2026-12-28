@@ -84,6 +84,13 @@ Amur:
         //     // bitrate_kbps = 32;     // opus only
         //     // host = "10.0.0.5";     // fixed operator host instead of the connected one
         // };
+        // Optional operator chat (add "chat.text" to capabilities): operator texts
+        // go to chat_command_topic, robot replies come from chat_reply_topic, and
+        // chat_detail_topic (optional) is shown as secondary lines, e.g. the goal
+        // robot_planner nl_goal derived from the phrase. All std_msgs/String.
+        // chat_command_topic = "/robot_planner/command";
+        // chat_reply_topic = "/robot_planner/reply";
+        // chat_detail_topic = "/robot_planner/goal";
         // P2: trusted local ROS2 endpoint mappings (libconfig, not ROS params).
         // Leave endpoints unset to preserve legacy defaults.
         // endpoints:

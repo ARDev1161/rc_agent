@@ -91,6 +91,10 @@ function(rc_agent_use_gstreamer target)
     target_link_libraries(${target} PkgConfig::GST)
   endif()
 endfunction()
+set(CHAT_SOURCES
+    modules/chat/chat_bridge_node.h
+    modules/chat/chat_bridge_node.cpp
+)
 
 set(NAVIGATOR_SOURCES
     modules/nav2/nav_command.h
@@ -116,6 +120,7 @@ set(MODULES
     ${BATTERY_SOURCES}
     ${SPEECH_SOURCES}
     ${AUDIO_SOURCES}
+    ${CHAT_SOURCES}
     ${MAP_SOURCES}
     ${NAVIGATOR_SOURCES}
     ${BASECONTROL_SOURCES}
@@ -233,6 +238,16 @@ if(BUILD_TESTING)
     ament_target_dependencies(audio_stream_test rclcpp)
     target_link_libraries(audio_stream_test RobotProtos config++)
     rc_agent_use_gstreamer(audio_stream_test)
+  endif()
+  ament_add_gtest(chat_bridge_test
+    test/unit_tests/chat_bridge_test.cpp
+    modules/chat/chat_bridge_node.cpp
+    modules/speech/speech_bridge_node.cpp
+  )
+  if(TARGET chat_bridge_test)
+    target_include_directories(chat_bridge_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    ament_target_dependencies(chat_bridge_test rclcpp std_msgs)
+    target_link_libraries(chat_bridge_test RobotProtos)
   endif()
 
   ament_add_gtest(video_control_service_test

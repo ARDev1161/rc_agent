@@ -53,6 +53,8 @@ message Controls{
      // 13 is taken by chat (feat/operator-chat).
      // Robot microphone on/off for this operator (capability "audio.microphone").
      .rc.api.v2.AudioConfig audio = 14;
+     // Operator chat messages, the most recent last (capability "chat.text").
+     repeated .rc.api.v2.ChatMessage chat = 13;
 }
 
 message Sensors{
@@ -73,6 +75,8 @@ message Sensors{
      .rc.api.v2.VelocityLease velocity_lease = 11;
      // 12 is taken by chat (feat/operator-chat).
      .rc.api.v2.AudioStatus audio = 13;
+     // Robot chat messages (replies and details), the most recent last.
+     repeated .rc.api.v2.ChatMessage chat = 12;
 }
 
 service ClientOnRobot{

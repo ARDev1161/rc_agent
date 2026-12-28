@@ -213,6 +213,7 @@ grpc::Status grpcClient::DataExchange()
             reply.clear_video_config();
             reply.clear_speech();
             reply.clear_audio();
+            reply.clear_chat();
             reply.clear_zone_rename();
             *controls_ = std::move(reply);
             return status;
@@ -421,6 +422,7 @@ grpc::Status grpcClient::DataStreamExchange()
                     incoming.clear_video_config();
                     incoming.clear_speech();
                     incoming.clear_audio();
+                    incoming.clear_chat();
                     incoming.clear_zone_rename();
                 }
                 {
