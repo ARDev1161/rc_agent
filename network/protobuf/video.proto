@@ -11,6 +11,9 @@ enum VideoSourceType {
 message VideoSource {
     VideoSourceType type = 1;
     string name = 2;
+    // Name for the operator UI (robot.cfg Amur.API.video.list); empty = show name.
+    // Not part of the identity: requests match type and name only.
+    string label = 3;
 }
 
 message VideoFormat {

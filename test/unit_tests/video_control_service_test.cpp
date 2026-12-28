@@ -1,6 +1,8 @@
 // Isolated DDS with the production video node and a fake GSCam parameter server.
 // This proves acknowledgement behavior, not the running camera pipeline.
 #include <chrono>
+#include <fstream>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -10,6 +12,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include "config/configprocessor.h"
 #include "modules/video/video_control_node.h"
 
 using namespace std::chrono_literals;
@@ -170,4 +173,69 @@ TEST(VideoControlService, SelfEncodingCameraSendsItsOwnStream)
   request->mutable_requested_source()->set_name(raw_topic);
   ASSERT_TRUE(wait([&] { return targets.back().empty(); }, 6s));
   EXPECT_EQ(sensors->video_stream().pipeline(), "x264 receiver");
+}
+
+TEST(VideoSourceConfig, ReadsModeExcludeAndList)
+{
+  const auto path = std::filesystem::temp_directory_path() / "rc_agent_video_sources_test.cfg";
+  {
+    std::ofstream out(path);
+    out << "Amur: { API: { video: { sources = \"manual\"; exclude = (\"/video/gst/image_raw\");\n"
+           "  list = ( { label = \"Rear\"; topic = \"/cam/rear\"; },\n"
+           "           { label = \"OAK-D\"; topic = \"/cam/oak\"; codec = \"h265\"; control = \"/cam/oak_target\"; },\n"
+           "           { device = \"/dev/video9\"; } ); }; }; };\n";
+  }
+  ConfigProcessor config(path.string());
+  const auto cfg = rc::video_stream::loadVideoSourceConfig(config);
+  std::filesystem::remove(path);
+  EXPECT_TRUE(cfg.manual);
+  EXPECT_EQ(cfg.exclude, std::vector<std::string>{"/video/gst/image_raw"});
+  ASSERT_EQ(cfg.list.size(), 3U);
+  EXPECT_EQ(cfg.list[0].label, "Rear");
+  EXPECT_EQ(cfg.list[1].codec, "h265");
+  EXPECT_EQ(cfg.list[1].control, "/cam/oak_target");
+  EXPECT_EQ(cfg.list[2].type, video::V4L2_DEVICE);
+  EXPECT_TRUE(cfg.list[2].label.empty());
+}
+
+TEST(VideoControlService, ManualListLabelsAndOrder)
+{
+  int argc = 0;
+  rclcpp::init(argc, nullptr);
+  struct ShutdownGuard {
+    ~ShutdownGuard() { if (rclcpp::ok()) rclcpp::shutdown(); }
+  } shutdown_guard;
+
+  auto controls = std::make_shared<Robot::Controls>();
+  auto sensors = std::make_shared<Robot::Sensors>();
+  auto cameras = std::make_shared<rclcpp::Node>("synthetic_listed_cameras");
+  const auto a = cameras->create_publisher<sensor_msgs::msg::Image>("/rc_v2_ci/list/a", rclcpp::SensorDataQoS());
+  const auto b = cameras->create_publisher<sensor_msgs::msg::Image>("/rc_v2_ci/list/b", rclcpp::SensorDataQoS());
+  const auto c = cameras->create_publisher<sensor_msgs::msg::Image>("/rc_v2_ci/list/hidden", rclcpp::SensorDataQoS());
+  auto relay = std::make_shared<rc::video_stream::VideoSourceRelay>("/rc_v2_ci/list/relay");
+  auto driver = std::make_shared<rc::video_stream::VideoControlNode>(controls, sensors, nullptr, relay);
+
+  rc::video_stream::VideoSourceConfig cfg;
+  cfg.manual = true;
+  cfg.list = {{"Second", video::ROS_IMAGE_TOPIC, "/rc_v2_ci/list/b", "", ""},
+              {"First", video::ROS_IMAGE_TOPIC, "/rc_v2_ci/list/a", "", ""},
+              {"Missing", video::ROS_IMAGE_TOPIC, "/rc_v2_ci/list/none", "", ""}};
+  driver->setSourceConfig(cfg);
+
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(cameras);
+  exec.add_node(driver);
+  // Not a reference taken up front: until the first write video_stream() is the
+  // shared default instance.
+  const auto status_now = [&]() -> const video::VideoStatus & { return sensors->video_stream().status(); };
+  const auto deadline = std::chrono::steady_clock::now() + 6s;
+  while (status_now().sources_size() < 2 && std::chrono::steady_clock::now() < deadline) {
+    exec.spin_some();
+    std::this_thread::sleep_for(10ms);
+  }
+  const auto &status = status_now();
+  ASSERT_EQ(status.sources_size(), 2);  // the hidden topic and the missing entry are not offered
+  EXPECT_EQ(status.sources(0).name(), "/rc_v2_ci/list/b");
+  EXPECT_EQ(status.sources(0).label(), "Second");
+  EXPECT_EQ(status.sources(1).label(), "First");
 }

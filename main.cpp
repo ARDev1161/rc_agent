@@ -395,6 +395,12 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
   std::shared_ptr<BatteryStateNode> batteryStateNode;
   std::string battery_topic;
   ConfigProcessor battery_config(robot_config_path);
+  // Camera list for the operator: auto-discovered or set by hand, with labels.
+  try {
+    videoControlNode->setSourceConfig(rc::video_stream::loadVideoSourceConfig(battery_config));
+  } catch (const std::exception &error) {
+    RCLCPP_ERROR(paramNode->get_logger(), "Amur.API.video ignored: %s", error.what());
+  }
   if (battery_config.searchString("Amur.API.battery_topic", battery_topic) == EXIT_SUCCESS &&
       !battery_topic.empty()) {
     batteryStateNode = std::make_shared<BatteryStateNode>(

@@ -17,6 +17,12 @@
 #include <std_msgs/msg/string.hpp>
 
 #include "network/networkcontroller.h"
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#include "video_source_config.h"
 #include "video_source_relay.h"
 #include "video_streaming_config.h"
 
@@ -64,6 +70,37 @@ public:
     update_timer_ = create_wall_timer(std::chrono::seconds(1), std::bind(&VideoControlNode::onTimer, this));
   }
 
+  /** robot.cfg Amur.API.video: auto/manual source list, labels, self-encoding cameras. */
+  void setSourceConfig(const VideoSourceConfig &config)
+  {
+    source_config_ = config;
+    for (const auto &entry : config.list) {
+      if (entry.codec.empty() || encoded_controls_.count(entry.name)) continue;
+      encoded_controls_[entry.name] = create_publisher<std_msgs::msg::String>(
+          entry.control, rclcpp::QoS(1).reliable().transient_local());
+      encoded_sources_.push_back(EncodedSource{entry.name, entry.control, entry.codec});
+      RCLCPP_INFO(get_logger(), "Camera %s encodes itself (%s via %s)", entry.name.c_str(),
+                  entry.codec.c_str(), entry.control.c_str());
+    }
+    RCLCPP_INFO(get_logger(), "Video sources: %s, %zu listed, %zu excluded",
+                config.manual ? "manual" : "auto", config.list.size(), config.exclude.size());
+  }
+
+  /** A V4L2 node that captures video (not a codec / memory-to-memory device). */
+  static bool isCaptureDevice(const std::string &path)
+  {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return false;
+    v4l2_capability cap{};
+    const bool ok = ::ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0;
+    ::close(fd);
+    if (!ok) return false;
+    const auto caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) ? cap.device_caps : cap.capabilities;
+    const bool capture = caps & (V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_VIDEO_CAPTURE_MPLANE);
+    const bool m2m = caps & (V4L2_CAP_VIDEO_M2M | V4L2_CAP_VIDEO_M2M_MPLANE);
+    return capture && !m2m;
+  }
+
   void initParamsClient()
   {
     if (!gscam_params_) {
@@ -78,6 +115,38 @@ private:
   }
 
   std::vector<video::VideoSource> collectSources()
+  {
+    const auto found = discoverSources();
+    const auto listed = [&](const video::VideoSource &s) -> const VideoSourceEntry * {
+      for (const auto &e : source_config_.list) {
+        if (e.type == s.type() && e.name == s.name()) return &e;
+      }
+      return nullptr;
+    };
+    std::vector<video::VideoSource> out;
+    if (source_config_.manual) {
+      // The list's order; an entry is offered while its topic/device exists.
+      for (const auto &e : source_config_.list) {
+        for (const auto &s : found) {
+          if (s.type() == e.type && s.name() == e.name) {
+            out.push_back(s);
+            if (!e.label.empty()) out.back().set_label(e.label);
+            break;
+          }
+        }
+      }
+      return out;
+    }
+    for (const auto &s : found) {
+      if (std::find(source_config_.exclude.begin(), source_config_.exclude.end(), s.name()) !=
+          source_config_.exclude.end()) continue;
+      out.push_back(s);
+      if (const auto *e = listed(s); e && !e->label.empty()) out.back().set_label(e->label);
+    }
+    return out;
+  }
+
+  std::vector<video::VideoSource> discoverSources()
   {
     std::vector<video::VideoSource> sources;
     auto topics = this->get_topic_names_and_types();
@@ -102,7 +171,8 @@ private:
       for (const auto &entry : std::filesystem::directory_iterator("/dev")) {
         const auto filename = entry.path().filename().string();
         if (filename.rfind("video", 0) == 0 && filename.size() > 5 &&
-            filename.find_first_not_of("0123456789", 5) == std::string::npos) {
+            filename.find_first_not_of("0123456789", 5) == std::string::npos &&
+            isCaptureDevice(entry.path().string())) {
           video::VideoSource src;
           src.set_type(video::V4L2_DEVICE);
           src.set_name(entry.path().string());
@@ -165,15 +235,16 @@ private:
     auto status = sensors_->mutable_video_stream()->mutable_status();
     status->clear_sources();
     for (const auto &src : sources) {
-      auto out = status->add_sources();
-      out->set_type(src.type());
-      out->set_name(src.name());
+      *status->add_sources() = src;  // type, name and label
     }
     if (active.name().empty()) {
       status->clear_active_source();
       status->clear_format();
     } else {
       *status->mutable_active_source() = active;
+      for (const auto &src : sources) {
+        if (sameSource(src, active)) *status->mutable_active_source() = src;  // with its label
+      }
       *status->mutable_format() = format;
     }
   }
@@ -377,6 +448,7 @@ private:
   };
   std::optional<PendingConfig> pending_;
   std::vector<EncodedSource> encoded_sources_;
+  VideoSourceConfig source_config_;
   std::map<std::string, rclcpp::Publisher<std_msgs::msg::String>::SharedPtr> encoded_controls_;
   std::string active_encoded_;   ///< image topic of the camera now sending itself
   std::string active_target_;    ///< "host:port" it was given

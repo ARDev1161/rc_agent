@@ -84,6 +84,21 @@ Amur:
         //     // bitrate_kbps = 32;     // opus only
         //     // host = "10.0.0.5";     // fixed operator host instead of the connected one
         // };
+        // Optional camera list for the operator (AmurCore "Video source"):
+        // video:
+        // {
+        //     sources = "auto";     // "auto": every ROS image topic and V4L2 capture
+        //                           // device (codec nodes skipped); "manual": only list
+        //     exclude = ("/video/gst/image_raw");   // auto: hide these topics/devices
+        //     list = (              // labels; in manual mode also the order
+        //         { label = "Rear camera"; topic = "/video/rb3/rear/image"; },
+        //         // a camera with its own encoder: rc_agent sends "operator:port" to
+        //         // control and AmurCore receives its RTP stream (encoded_stream_port)
+        //         { label = "OAK-D colour"; topic = "/video/oakd/color";
+        //           codec = "h265"; control = "/video/oakd/rtp_target"; },
+        //         { label = "USB camera"; device = "/dev/video2"; }
+        //     );
+        // };
         // Optional operator chat (add "chat.text" to capabilities): operator texts
         // go to chat_command_topic, robot replies come from chat_reply_topic, and
         // chat_detail_topic (optional) is shown as secondary lines, e.g. the goal

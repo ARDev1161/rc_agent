@@ -252,13 +252,14 @@ if(BUILD_TESTING)
 
   ament_add_gtest(video_control_service_test
     test/unit_tests/video_control_service_test.cpp
-    TIMEOUT 35
+    config/configprocessor.cpp
+    TIMEOUT 45
     ENV ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=90
   )
   if(TARGET video_control_service_test)
     target_include_directories(video_control_service_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     ament_target_dependencies(video_control_service_test rclcpp sensor_msgs std_msgs)
-    target_link_libraries(video_control_service_test NetworkController)
+    target_link_libraries(video_control_service_test NetworkController config++)
   endif()
 
   ament_add_gtest(video_pipeline_snapshot_test
