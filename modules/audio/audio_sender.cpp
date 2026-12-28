@@ -18,6 +18,9 @@ AudioSender::~AudioSender() { stop(); }
 
 namespace {
 
+// RTP packet duration: 20 ms (the payloaders default to 10 ms packets).
+constexpr gint64 kPacketTime = 20 * GST_MSECOND;
+
 GstElement *makeElement(const char *factory, std::string &error)
 {
   GstElement *element = gst_element_factory_make(factory, nullptr);
@@ -67,6 +70,8 @@ bool AudioSender::start(const std::string &host)
       g_object_set(src, "is-live", TRUE, "volume", 0.2, nullptr);
     } else {
       if (!config_.device.empty()) g_object_set(src, "device", config_.device.c_str(), nullptr);
+      // 20 ms reads (default 10 ms): half the packets over Wi-Fi/VPN, same latency budget.
+      g_object_set(src, "latency-time", static_cast<gint64>(20000), nullptr);
       if (config_.source == AudioConfig::Source::Pulse && !config_.pulse_server.empty())
         g_object_set(src, "server", config_.pulse_server.c_str(), nullptr);
     }
@@ -88,7 +93,9 @@ bool AudioSender::start(const std::string &host)
     case rc::api::v2::AUDIO_CODEC_PCMU: {
       chain.push_back(makeElement("audioconvert", error_));
       chain.push_back(makeElement("mulawenc", error_));
-      chain.push_back(makeElement("rtppcmupay", error_));
+      GstElement *pay = makeElement("rtppcmupay", error_);
+      if (pay) g_object_set(pay, "min-ptime", static_cast<gint64>(kPacketTime), nullptr);
+      chain.push_back(pay);
       break;
     }
     case rc::api::v2::AUDIO_CODEC_OPUS: {
@@ -111,7 +118,7 @@ bool AudioSender::start(const std::string &host)
       }
       chain.push_back(be_caps);
       GstElement *pay = makeElement("rtpL16pay", error_);
-      if (pay) g_object_set(pay, "pt", 96u, nullptr);
+      if (pay) g_object_set(pay, "pt", 96u, "min-ptime", static_cast<gint64>(kPacketTime), nullptr);
       chain.push_back(pay);
       break;
     }
