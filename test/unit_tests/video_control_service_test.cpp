@@ -159,10 +159,10 @@ TEST(VideoControlService, SelfEncodingCameraSendsItsOwnStream)
   };
 
   ASSERT_TRUE(wait([&] { return !targets.empty(); }, 6s));
-  EXPECT_EQ(targets.back(), "127.0.0.1:5600");
+  EXPECT_EQ(targets.back(), "127.0.0.1:5604");
   const auto &stream = sensors->video_stream();
   EXPECT_NE(stream.pipeline().find("rtph265depay ! h265parse ! avdec_h265"), std::string::npos);
-  EXPECT_NE(stream.pipeline().find("udpsrc port=5600"), std::string::npos);
+  EXPECT_NE(stream.pipeline().find("udpsrc port=5604"), std::string::npos);
   EXPECT_EQ(stream.status().active_source().name(), oak_topic);
   EXPECT_EQ(stream.status().format().encoding(), "h265");
 

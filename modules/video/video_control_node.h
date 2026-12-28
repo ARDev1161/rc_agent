@@ -36,6 +36,10 @@ public:
   {
     stream_host_ = declare_parameter<std::string>("stream_host", "127.0.0.1");
     stream_port_ = declare_parameter<int>("stream_port", 5600);
+    // Own port for self-encoding cameras: AmurCore's capture of the x264 stream on
+    // stream_port can still hang in open() (no data yet) when the operator switches,
+    // and two udpsrc on one port (SO_REUSEPORT) split the packets between them.
+    encoded_stream_port_ = declare_parameter<int>("encoded_stream_port", 5604);
     default_width_ = declare_parameter<int>("default_width", 640);
     default_height_ = declare_parameter<int>("default_height", 480);
     default_fps_ = declare_parameter<double>("default_fps", 30.0);
@@ -302,7 +306,7 @@ private:
   void useEncoded(const EncodedSource &encoded, const video::VideoSource &desired,
                   const std::vector<video::VideoSource> &sources, std::shared_ptr<grpcClient> client)
   {
-    const auto target = operatorHost() + ":" + std::to_string(stream_port_);
+    const auto target = operatorHost() + ":" + std::to_string(encoded_stream_port_);
     if (active_encoded_ != encoded.topic || active_target_ != target) {
       if (!active_encoded_.empty() && active_encoded_ != encoded.topic) publishControl(active_encoded_, "");
       if (active_encoded_.empty()) {
@@ -312,7 +316,7 @@ private:
       }
       if (relay_) relay_->stopSource();
       publishControl(encoded.topic, target);
-      setReceivePipeline(receivePipeline(encoded.codec, stream_port_), client);
+      setReceivePipeline(receivePipeline(encoded.codec, encoded_stream_port_), client);
       RCLCPP_INFO(get_logger(), "Video: %s sends %s itself to %s", encoded.topic.c_str(),
                   encoded.codec.c_str(), target.c_str());
       active_encoded_ = encoded.topic;
@@ -354,6 +358,7 @@ private:
   rclcpp::TimerBase::SharedPtr update_timer_;
   std::string stream_host_;
   int stream_port_{5600};
+  int encoded_stream_port_{5604};
   int default_width_{640};
   int default_height_{480};
   double default_fps_{30.0};
