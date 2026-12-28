@@ -4,6 +4,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/parameter_client.hpp>
+#include <std_msgs/msg/string.hpp>
 
 #include "network/networkcontroller.h"
 #include "video_source_relay.h"
@@ -40,6 +42,20 @@ public:
     default_bitrate_kbps_ = declare_parameter<int>("default_bitrate_kbps", 800);
     gscam_node_name_ = declare_parameter<std::string>("gscam_node_name", "gscam_publisher");
     relay_topic_ = declare_parameter<std::string>("relay_topic", "/rc_agent/video_source");
+    for (const auto &spec : declare_parameter<std::vector<std::string>>(
+             "encoded_sources", std::vector<std::string>{})) {
+      auto source = parseEncodedSource(spec);
+      if (!source) {
+        RCLCPP_WARN(get_logger(), "Ignoring encoded_sources entry '%s' (want topic|control|h264|h265)",
+                    spec.c_str());
+        continue;
+      }
+      encoded_controls_[source->topic] = create_publisher<std_msgs::msg::String>(
+          source->control_topic, rclcpp::QoS(1).reliable().transient_local());
+      encoded_sources_.push_back(*source);
+      RCLCPP_INFO(get_logger(), "Camera %s encodes itself (%s via %s)", source->topic.c_str(),
+                  source->codec.c_str(), source->control_topic.c_str());
+    }
 
     update_timer_ = create_wall_timer(std::chrono::seconds(1), std::bind(&VideoControlNode::onTimer, this));
   }
@@ -107,7 +123,7 @@ private:
     return empty;
   }
 
-  std::string buildPipeline(const video::VideoSource &source, const video::VideoFormat &format) const
+  std::string operatorHost() const
   {
     std::string host = stream_host_;
     if ((host.empty() || host == "127.0.0.1") && network_) {
@@ -118,6 +134,12 @@ private:
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-") != std::string::npos) {
       host = "127.0.0.1";
     }
+    return host;
+  }
+
+  std::string buildPipeline(const video::VideoSource &source, const video::VideoFormat &format) const
+  {
+    const auto host = operatorHost();
     const auto src = source.type() == video::V4L2_DEVICE
       ? "v4l2src device=" + source.name() : "rosimagesrc ros-topic=" + source.name();
     return rc::video_stream::h264Pipeline(src, format, host, stream_port_);
@@ -183,6 +205,12 @@ private:
         std::any_of(sources.begin(), sources.end(), [&](const auto &source) {
           return sameSource(desired, source);
         });
+    const auto *encoded = encodedFor(desired);
+    if (source_available && encoded) {
+      useEncoded(*encoded, desired, sources, client);
+      return;
+    }
+    stopEncoded(client);
     if (!gscam_params_ || !gscam_params_->service_is_ready()) {
       // The launch file can use a fixed gst_pipeline fallback without
       // a GSCam service. Keep feeding its relay, but do not claim a resize.
@@ -244,6 +272,69 @@ private:
     }
   }
 
+  const EncodedSource *encodedFor(const video::VideoSource &source) const
+  {
+    if (source.type() != video::ROS_IMAGE_TOPIC) return nullptr;
+    for (const auto &e : encoded_sources_) {
+      if (e.topic == source.name()) return &e;
+    }
+    return nullptr;
+  }
+
+  void publishControl(const std::string &topic, const std::string &target)
+  {
+    auto it = encoded_controls_.find(topic);
+    if (it == encoded_controls_.end()) return;
+    std_msgs::msg::String msg;
+    msg.data = target;
+    it->second->publish(msg);
+  }
+
+  void setReceivePipeline(const std::string &pipeline, std::shared_ptr<grpcClient> client)
+  {
+    std::unique_lock<std::mutex> lock;
+    if (client) lock = std::unique_lock<std::mutex>(*client->getMutex());
+    sensors_->mutable_video_stream()->set_pipeline(pipeline);
+  }
+
+  // The selected camera sends its own RTP stream: no relay (the x264 sender idles),
+  // the camera gets the operator address, AmurCore gets the matching receiver.
+  void useEncoded(const EncodedSource &encoded, const video::VideoSource &desired,
+                  const std::vector<video::VideoSource> &sources, std::shared_ptr<grpcClient> client)
+  {
+    const auto target = operatorHost() + ":" + std::to_string(stream_port_);
+    if (active_encoded_ != encoded.topic || active_target_ != target) {
+      if (!active_encoded_.empty() && active_encoded_ != encoded.topic) publishControl(active_encoded_, "");
+      if (active_encoded_.empty()) {
+        std::unique_lock<std::mutex> lock;
+        if (client) lock = std::unique_lock<std::mutex>(*client->getMutex());
+        saved_receive_pipeline_ = sensors_->video_stream().pipeline();
+      }
+      if (relay_) relay_->stopSource();
+      publishControl(encoded.topic, target);
+      setReceivePipeline(receivePipeline(encoded.codec, stream_port_), client);
+      RCLCPP_INFO(get_logger(), "Video: %s sends %s itself to %s", encoded.topic.c_str(),
+                  encoded.codec.c_str(), target.c_str());
+      active_encoded_ = encoded.topic;
+      active_target_ = target;
+    }
+    video::VideoFormat format;
+    format.set_encoding(encoded.codec);
+    last_source_ = desired;
+    last_format_ = format;
+    updateStatus(sources, last_source_, last_format_, client);
+  }
+
+  void stopEncoded(std::shared_ptr<grpcClient> client)
+  {
+    if (active_encoded_.empty()) return;
+    publishControl(active_encoded_, "");
+    RCLCPP_INFO(get_logger(), "Video: %s stops its own stream", active_encoded_.c_str());
+    active_encoded_.clear();
+    active_target_.clear();
+    setReceivePipeline(saved_receive_pipeline_, client);
+  }
+
   void onTimer()
   {
     initParamsClient();
@@ -280,6 +371,11 @@ private:
     std::shared_future<std::vector<rcl_interfaces::msg::SetParametersResult>> result;
   };
   std::optional<PendingConfig> pending_;
+  std::vector<EncodedSource> encoded_sources_;
+  std::map<std::string, rclcpp::Publisher<std_msgs::msg::String>::SharedPtr> encoded_controls_;
+  std::string active_encoded_;   ///< image topic of the camera now sending itself
+  std::string active_target_;    ///< "host:port" it was given
+  std::string saved_receive_pipeline_;  ///< operator receiver of the x264 sender
 
   video::VideoSource relaySource() const
   {
