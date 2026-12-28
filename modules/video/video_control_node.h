@@ -425,6 +425,12 @@ private:
       client = network_->getClientInstance();
     }
     applyConfig(sources, client);
+    // Every self-encoding camera that is not selected is told to stop, every tick:
+    // after an rc_agent restart (or a lost message) a camera may still stream to
+    // the operator port and mix its packets into the selected camera's stream.
+    for (const auto &entry : encoded_controls_) {
+      if (entry.first != active_encoded_) publishControl(entry.first, "");
+    }
   }
 
   std::shared_ptr<Robot::Controls> controls_;

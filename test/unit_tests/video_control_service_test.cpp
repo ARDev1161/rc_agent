@@ -176,6 +176,10 @@ TEST(VideoControlService, SelfEncodingCameraSendsItsOwnStream)
   request->mutable_requested_source()->set_name(raw_topic);
   ASSERT_TRUE(wait([&] { return targets.back().empty(); }, 6s));
   EXPECT_EQ(sensors->video_stream().pipeline(), "x264 receiver");
+  // The stop is repeated too: a camera that missed it must not keep streaming.
+  const auto stops = targets.size();
+  ASSERT_TRUE(wait([&] { return targets.size() > stops; }, 3s));
+  EXPECT_TRUE(targets.back().empty());
 }
 
 TEST(VideoSourceConfig, ReadsModeExcludeAndList)
