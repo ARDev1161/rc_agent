@@ -163,6 +163,9 @@ TEST(VideoControlService, SelfEncodingCameraSendsItsOwnStream)
 
   ASSERT_TRUE(wait([&] { return !targets.empty(); }, 6s));
   EXPECT_EQ(targets.back(), "127.0.0.1:5604");
+  // Repeated while selected: a camera started on demand may miss the latched one.
+  ASSERT_TRUE(wait([&] { return targets.size() >= 2; }, 3s));
+  EXPECT_EQ(targets.back(), "127.0.0.1:5604");
   const auto &stream = sensors->video_stream();
   EXPECT_NE(stream.pipeline().find("rtph265depay ! h265parse ! avdec_h265"), std::string::npos);
   EXPECT_NE(stream.pipeline().find("udpsrc port=5604"), std::string::npos);

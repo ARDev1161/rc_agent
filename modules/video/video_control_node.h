@@ -392,6 +392,12 @@ private:
                   encoded.codec.c_str(), target.c_str());
       active_encoded_ = encoded.topic;
       active_target_ = target;
+    } else {
+      // Repeat the target every tick (1 s); the camera ignores a target it already
+      // streams to. Transient local alone is not enough: Cyclone DDS with iceoryx
+      // shared memory on both sides never hands the latched sample to a late
+      // subscriber, i.e. to a camera started on demand by this very target.
+      publishControl(encoded.topic, target);
     }
     video::VideoFormat format;
     format.set_encoding(encoded.codec);
