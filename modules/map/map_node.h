@@ -6,6 +6,12 @@
 #include <cstdint>
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <action_msgs/msg/goal_status_array.hpp>
+#include <chrono>
+#include <map>
+#include <string>
+#include <vector>
 #include <std_msgs/msg/string.hpp>
 #include <tf2_ros/transform_listener.h>
 #include <tf2_ros/buffer.h>
@@ -44,7 +50,51 @@ public:
 
     void enableZoneRename(std::shared_ptr<Robot::Controls> controls,
                           std::shared_ptr<std::mutex> lock, const std::string &topic);
+
+    /**
+     * @brief Forward the Nav2 paths to the operator (PoseStream).
+     *
+     * The global plan and the local plan are transformed to the map frame,
+     * downsampled (map.plan_spacing_m, map.plan_max_points) and stored in the
+     * GetMapResponse snapshot with a new plan_seq. The local plan is sent at
+     * most every map.local_plan_period_ms. When every goal_status topic (the
+     * Nav2 actions' "_action/status") reports no active goal, both paths are
+     * cleared. If no status was ever received, paths older than
+     * map.plan_stale_s are cleared instead.
+     */
+    void enablePlans(const std::string &plan_topic, const std::string &local_plan_topic,
+                     const std::vector<std::string> &goal_status_topics);
 private:
+    enum class GoalState { Unknown, Active, Idle };
+    using Clock = std::chrono::steady_clock;
+
+    void plan_callback(const nav_msgs::msg::Path::SharedPtr msg);
+    void local_plan_callback(const nav_msgs::msg::Path::SharedPtr msg);
+    void goal_status_callback(const std::string &topic,
+                              const action_msgs::msg::GoalStatusArray::SharedPtr msg);
+    /// Path -> map-frame NavPath (TF for other frames). False if TF is missing.
+    bool toMapPath(const nav_msgs::msg::Path &path, NavPath &out);
+    void flushLocalPlan(Clock::time_point now);
+    /// Both paths empty, new plan_seq. Caller holds no lock.
+    void clearPlans();
+    void updatePlanTimers();
+
+    rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr plan_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr local_plan_sub_;
+    std::vector<rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr> status_subs_;
+    std::map<std::string, bool> status_active_;
+    GoalState goal_state_{GoalState::Unknown};
+    nav_msgs::msg::Path::SharedPtr pending_local_plan_;
+    Clock::time_point last_local_flush_{};
+    Clock::time_point last_plan_rx_{};
+    bool plans_enabled_{false};
+    bool has_paths_{false};
+    double plan_spacing_m_{0.05};
+    std::size_t plan_max_points_{400};
+    std::chrono::milliseconds local_plan_period_{500};
+    std::chrono::milliseconds plan_stale_{10000};
+    std::uint64_t plan_seq_{0};
+
     rclcpp::TimerBase::SharedPtr rename_timer_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr rename_pub_;
     std::string last_rename_;

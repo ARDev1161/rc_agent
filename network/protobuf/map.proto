@@ -21,8 +21,20 @@ message PoseRequest {
   // Empty
 }
 
+// A navigation path in the map frame, already downsampled by the robot.
+message NavPath {
+  string frame_id = 1;
+  repeated Point2D points = 2;
+}
+
 message PoseState {
   Pose pose = 1;
+  // Present only when the robot's Nav2 paths changed (and once per new
+  // stream). Both paths are sent together and replace the previous ones; a
+  // present plan with no points means no active goal: clear the drawn path.
+  NavPath plan = 2;        // global plan (planner_server "plan")
+  NavPath local_plan = 3;  // controller local plan, transformed to the map frame
+  uint64 plan_seq = 4;
 }
 
 // Передача OccupancyGrid
@@ -85,6 +97,10 @@ message GetMapResponse {
   ZoneMap zone_map = 3;
   uint64 map_seq = 4;
   uint64 zone_seq = 5;
+  // Robot-side snapshot of the Nav2 paths; sent to the operator on PoseStream.
+  NavPath plan = 6;
+  NavPath local_plan = 7;
+  uint64 plan_seq = 8;
 }
 
 service MapService {

@@ -486,6 +486,13 @@ int runAgent(int argc, char **argv, std::shared_ptr<NetworkController> &network_
                                            map_profile.zones_topic,
                                            network->getClientInstance()->getMapMutex(), map_options);
   mapNode->enableZoneRename(controlsPtr, network->getClientInstance()->getMutex(), map_profile.zones_topic);
+  {
+    // Goal status of the trusted Nav2 actions decides when the path is cleared.
+    const auto nav_profile = loadNav2EndpointProfile(endpoint_config);
+    mapNode->enablePlans(map_profile.plan_topic, map_profile.local_plan_topic,
+                         {nav_profile.navigate_to_pose_action + "/_action/status",
+                          nav_profile.navigate_through_poses_action + "/_action/status"});
+  }
   std::shared_ptr<BaseControlNode> baseControlNode;
   if (base_info) {
     baseControlNode = std::make_shared<BaseControlNode>(

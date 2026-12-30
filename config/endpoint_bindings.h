@@ -85,6 +85,8 @@ struct MapEndpointProfile {
     std::string zones_topic;
     std::string tf_map_frame;
     std::string tf_robot_frame;
+    std::string plan_topic;
+    std::string local_plan_topic;
 };
 
 inline MapEndpointProfile loadMapEndpointProfile(ConfigProcessor &config)
@@ -96,6 +98,10 @@ inline MapEndpointProfile loadMapEndpointProfile(ConfigProcessor &config)
     profile.zones_topic = endpointOrDefault(config, "Amur.API.endpoints.zones_topic", "/mapannotator/rc_agent_zones");
     profile.tf_map_frame = endpointOrDefault(config, "Amur.API.endpoints.tf_map_frame", "map");
     profile.tf_robot_frame = endpointOrDefault(config, "Amur.API.endpoints.tf_robot_frame", "base_link");
+    // Nav2 paths shown on the operator map (nav_msgs/Path). The local plan
+    // is optional on the Nav2 side: RPP publishes none, DWB does.
+    profile.plan_topic = endpointOrDefault(config, "Amur.API.endpoints.plan_topic", "/plan");
+    profile.local_plan_topic = endpointOrDefault(config, "Amur.API.endpoints.local_plan_topic", "/local_plan");
     return profile;
 }
 

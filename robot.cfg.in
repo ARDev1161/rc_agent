@@ -120,6 +120,8 @@ Amur:
         //     zones_topic = "/mapannotator/rc_agent_zones";
         //     tf_map_frame = "map";
         //     tf_robot_frame = "base_link";
+        //     plan_topic = "/plan";             // Nav2 global plan shown in AmurCore
+        //     local_plan_topic = "/local_plan"; // controller local plan (DWB), optional
         //     navigate_to_pose_action = "navigate_to_pose";
         //     navigate_through_poses_action = "navigate_through_poses";
         //     follow_waypoints_action = "follow_waypoints";

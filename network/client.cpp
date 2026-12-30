@@ -498,6 +498,9 @@ grpc::Status grpcClient::MapStream()
                         outgoing.clear_robotpose();
                         outgoing.clear_zone_map();
                         outgoing.clear_zone_seq();
+                        outgoing.clear_plan();
+                        outgoing.clear_local_plan();
+                        outgoing.clear_plan_seq();
                         last_seq = outgoing.map_seq();
                         has_seq = true;
                         changed = true;
@@ -543,6 +546,8 @@ grpc::Status grpcClient::PoseStream()
             map_service::PoseState state;
             map_service::Pose last_pose;
             bool has_pose = false;
+            std::uint64_t last_plan_seq = 0;
+            bool has_plan_seq = false;
             using Clock = std::chrono::steady_clock;
             constexpr auto heartbeat_interval = std::chrono::milliseconds(500);
             auto next_heartbeat = Clock::now();
@@ -551,6 +556,11 @@ grpc::Status grpcClient::PoseStream()
             while (!stoppedStream)
             {
                 bool changed = false;
+                // Paths ride along only when they changed (~1 Hz replans),
+                // never with every pose update.
+                state.clear_plan();
+                state.clear_local_plan();
+                state.clear_plan_seq();
                 {
                     std::unique_lock<std::mutex> lock(*muMap);
                     // Do not emit a fabricated zero pose before the first
@@ -562,6 +572,17 @@ grpc::Status grpcClient::PoseStream()
                             has_pose = true;
                             changed = true;
                         }
+                    }
+                    // Both paths together; an empty present plan clears the
+                    // operator's line. A new stream resends the current state.
+                    if (map_ && map_->has_plan() &&
+                        (!has_plan_seq || map_->plan_seq() != last_plan_seq)) {
+                        *state.mutable_plan() = map_->plan();
+                        *state.mutable_local_plan() = map_->local_plan();
+                        state.set_plan_seq(map_->plan_seq());
+                        last_plan_seq = map_->plan_seq();
+                        has_plan_seq = true;
+                        changed = true;
                     }
                 }
                 const auto now = Clock::now();

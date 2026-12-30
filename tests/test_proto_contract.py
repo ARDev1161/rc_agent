@@ -71,6 +71,23 @@ class V2Contract(unittest.TestCase):
         self.assertEqual(event.WhichOneof("content"), "audio")
         self.assertFalse(event.HasField("text"))
 
+    def test_pose_state_carries_nav_paths(self):
+        fields = {f.name: f.number for f in map_pb2.PoseState.DESCRIPTOR.fields}
+        self.assertEqual({"pose": 1, "plan": 2, "local_plan": 3, "plan_seq": 4}, fields)
+        state = map_pb2.PoseState()
+        state.plan.frame_id = "map"
+        state.plan.points.add(x=1.0, y=-2.5)
+        state.local_plan.frame_id = "map"  # present and empty: no local plan
+        state.plan_seq = 7
+        decoded = map_pb2.PoseState.FromString(state.SerializeToString())
+        self.assertTrue(decoded.HasField("plan"))
+        self.assertTrue(decoded.HasField("local_plan"))
+        self.assertFalse(decoded.HasField("pose"))
+        self.assertEqual(len(decoded.local_plan.points), 0)
+        self.assertEqual(decoded.plan.points[0].y, -2.5)
+        # An old operator's PoseState (pose only) has no plan: no clear.
+        self.assertFalse(map_pb2.PoseState(pose=map_pb2.Pose(position_x=1.0)).HasField("plan"))
+
     def test_rename_round_trip(self):
         controls = robot_pb2.Controls()
         controls.zone_rename.CopyFrom(robot_pb2.ZoneRename(

@@ -1,4 +1,6 @@
 #include "map_node.h"
+#include "path_downsample.h"
+#include <cmath>
 #include <stdexcept>
 #ifdef HAVE_NLOHMANN_JSON
 #include <nlohmann/json.hpp>
@@ -201,6 +203,7 @@ void MapNode::fillOccupancyGridProtobuf(OccupancyGrid &proto_map, const nav_msgs
 }
 
 void MapNode::tfUpdateCallback() {
+    updatePlanTimers();
     Pose pose;
     if (getRobotPose(pose, map_tf_frame_, robot_tf_frame_)) {
         std::lock_guard<std::mutex> lock(*grpc_mutex_);
@@ -233,4 +236,172 @@ bool MapNode::getRobotPose(Pose &robotPose, std::string mapTF, std::string robot
     robotPose.set_orientation_w(transformStamped.transform.rotation.w);
 
     return true;
+}
+
+void MapNode::enablePlans(const std::string &plan_topic, const std::string &local_plan_topic,
+                          const std::vector<std::string> &goal_status_topics)
+{
+    if (plans_enabled_) return;
+    if (plan_topic.empty()) throw std::invalid_argument("MapNode plan topic must not be empty");
+    plan_spacing_m_ = declare_parameter<double>("map.plan_spacing_m", plan_spacing_m_);
+    const auto max_points = declare_parameter<int>("map.plan_max_points", static_cast<int>(plan_max_points_));
+    const auto local_period_ms = declare_parameter<int>("map.local_plan_period_ms",
+                                                        static_cast<int>(local_plan_period_.count()));
+    const auto stale_s = declare_parameter<double>("map.plan_stale_s", plan_stale_.count() / 1000.0);
+    if (!std::isfinite(plan_spacing_m_) || plan_spacing_m_ < 0.0 || max_points < 2 ||
+        local_period_ms < 0 || !std::isfinite(stale_s) || stale_s < 0.0) {
+        throw std::invalid_argument("MapNode plan parameters out of range");
+    }
+    plan_max_points_ = static_cast<std::size_t>(max_points);
+    local_plan_period_ = std::chrono::milliseconds(local_period_ms);
+    plan_stale_ = std::chrono::milliseconds(static_cast<std::int64_t>(stale_s * 1000.0));
+
+    // planner_server publishes "plan" reliable/volatile once per (re)plan.
+    plan_sub_ = create_subscription<nav_msgs::msg::Path>(
+        plan_topic, rclcpp::QoS(1).reliable(),
+        std::bind(&MapNode::plan_callback, this, std::placeholders::_1));
+    if (!local_plan_topic.empty()) {
+        local_plan_sub_ = create_subscription<nav_msgs::msg::Path>(
+            local_plan_topic, rclcpp::QoS(1).best_effort(),
+            std::bind(&MapNode::local_plan_callback, this, std::placeholders::_1));
+    }
+    // Action status: reliable + transient_local, depth 1 (rcl_action default).
+    const auto status_qos = rclcpp::QoS(1).reliable().transient_local();
+    for (const auto &topic : goal_status_topics) {
+        if (topic.empty() || status_active_.count(topic)) continue;
+        status_active_[topic] = false;
+        status_subs_.push_back(create_subscription<action_msgs::msg::GoalStatusArray>(
+            topic, status_qos,
+            [this, topic](const action_msgs::msg::GoalStatusArray::SharedPtr msg) {
+                goal_status_callback(topic, msg);
+            }));
+    }
+    plans_enabled_ = true;
+    // Present-and-empty paths: a reconnecting operator clears a stale line.
+    clearPlans();
+    RCLCPP_INFO(get_logger(), "MapNode forwards Nav2 plan %s%s%s (%zu goal status topics)",
+                plan_topic.c_str(), local_plan_topic.empty() ? "" : " and local plan ",
+                local_plan_topic.c_str(), status_subs_.size());
+}
+
+bool MapNode::toMapPath(const nav_msgs::msg::Path &path, NavPath &out)
+{
+    const std::string frame = path.header.frame_id.empty() ? map_tf_frame_ : path.header.frame_id;
+    double tx = 0.0, ty = 0.0, c = 1.0, s = 0.0;
+    if (frame != map_tf_frame_ && !path.poses.empty()) {
+        geometry_msgs::msg::TransformStamped t;
+        try {
+            t = tf_buffer_.lookupTransform(map_tf_frame_, frame, tf2::TimePointZero);
+        } catch (const tf2::TransformException &ex) {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                                 "Path in %s not shown: %s", frame.c_str(), ex.what());
+            return false;
+        }
+        const auto &q = t.transform.rotation;
+        const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                      1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        tx = t.transform.translation.x;
+        ty = t.transform.translation.y;
+        c = std::cos(yaw);
+        s = std::sin(yaw);
+    }
+    std::vector<rc::map::PathPoint> points;
+    points.reserve(path.poses.size());
+    for (const auto &pose : path.poses) {
+        const double x = pose.pose.position.x;
+        const double y = pose.pose.position.y;
+        points.push_back({tx + c * x - s * y, ty + s * x + c * y});
+    }
+    out.Clear();
+    out.set_frame_id(map_tf_frame_);
+    for (const auto &p : rc::map::downsamplePath(points, plan_spacing_m_, plan_max_points_)) {
+        auto *pt = out.add_points();
+        pt->set_x(p.x);
+        pt->set_y(p.y);
+    }
+    return true;
+}
+
+void MapNode::plan_callback(const nav_msgs::msg::Path::SharedPtr msg)
+{
+    // A plan computed for a goal that has already ended must not reappear.
+    if (!msg || goal_state_ == GoalState::Idle) return;
+    NavPath out;
+    if (!toMapPath(*msg, out)) return;
+    last_plan_rx_ = Clock::now();
+    has_paths_ = true;
+    std::lock_guard<std::mutex> lock(*grpc_mutex_);
+    *proto_map_->mutable_plan() = std::move(out);
+    if (!proto_map_->has_local_plan()) proto_map_->mutable_local_plan()->set_frame_id(map_tf_frame_);
+    proto_map_->set_plan_seq(++plan_seq_);
+}
+
+void MapNode::local_plan_callback(const nav_msgs::msg::Path::SharedPtr msg)
+{
+    if (!msg || goal_state_ == GoalState::Idle) return;
+    pending_local_plan_ = msg;
+    const auto now = Clock::now();
+    if (now - last_local_flush_ >= local_plan_period_) flushLocalPlan(now);
+}
+
+void MapNode::flushLocalPlan(Clock::time_point now)
+{
+    if (!pending_local_plan_) return;
+    NavPath out;
+    const bool ok = toMapPath(*pending_local_plan_, out);
+    pending_local_plan_.reset();
+    last_local_flush_ = now;
+    if (!ok) return;
+    last_plan_rx_ = now;
+    has_paths_ = true;
+    std::lock_guard<std::mutex> lock(*grpc_mutex_);
+    *proto_map_->mutable_local_plan() = std::move(out);
+    if (!proto_map_->has_plan()) proto_map_->mutable_plan()->set_frame_id(map_tf_frame_);
+    proto_map_->set_plan_seq(++plan_seq_);
+}
+
+void MapNode::goal_status_callback(const std::string &topic,
+                                   const action_msgs::msg::GoalStatusArray::SharedPtr msg)
+{
+    if (!msg) return;
+    bool active = false;
+    for (const auto &st : msg->status_list) {
+        if (st.status == action_msgs::msg::GoalStatus::STATUS_ACCEPTED ||
+            st.status == action_msgs::msg::GoalStatus::STATUS_EXECUTING ||
+            st.status == action_msgs::msg::GoalStatus::STATUS_CANCELING) {
+            active = true;
+            break;
+        }
+    }
+    status_active_[topic] = active;
+    bool any = false;
+    for (const auto &entry : status_active_) any = any || entry.second;
+    const auto previous = goal_state_;
+    goal_state_ = any ? GoalState::Active : GoalState::Idle;
+    if (goal_state_ == GoalState::Idle && previous != GoalState::Idle) clearPlans();
+}
+
+void MapNode::updatePlanTimers()
+{
+    if (!plans_enabled_) return;
+    const auto now = Clock::now();
+    if (pending_local_plan_ && now - last_local_flush_ >= local_plan_period_) flushLocalPlan(now);
+    // Without goal status (wrong action names, no bt_navigator) a path that
+    // is no longer republished is cleared after plan_stale_s.
+    if (goal_state_ == GoalState::Unknown && has_paths_ && plan_stale_.count() > 0 &&
+        now - last_plan_rx_ > plan_stale_) {
+        clearPlans();
+    }
+}
+
+void MapNode::clearPlans()
+{
+    pending_local_plan_.reset();
+    has_paths_ = false;
+    std::lock_guard<std::mutex> lock(*grpc_mutex_);
+    proto_map_->mutable_plan()->Clear();
+    proto_map_->mutable_plan()->set_frame_id(map_tf_frame_);
+    proto_map_->mutable_local_plan()->Clear();
+    proto_map_->mutable_local_plan()->set_frame_id(map_tf_frame_);
+    proto_map_->set_plan_seq(++plan_seq_);
 }

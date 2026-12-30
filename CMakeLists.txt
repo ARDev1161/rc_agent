@@ -113,6 +113,7 @@ set(BASECONTROL_SOURCES
 set(MAP_SOURCES
     modules/map/map_node.h
     modules/map/map_node.cpp
+    modules/map/path_downsample.h
 )
 
 set(MODULES
@@ -154,7 +155,7 @@ if(BUILD_TESTING)
   )
   if(TARGET map_endpoint_binding_test)
     target_include_directories(map_endpoint_binding_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    ament_target_dependencies(map_endpoint_binding_test rclcpp nav_msgs std_msgs tf2 tf2_ros geometry_msgs)
+    ament_target_dependencies(map_endpoint_binding_test rclcpp nav_msgs std_msgs tf2 tf2_ros geometry_msgs action_msgs)
     target_link_libraries(map_endpoint_binding_test RobotProtos)
   endif()
 
